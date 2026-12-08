@@ -433,6 +433,11 @@ var registry = buildRegistry([]Setting{
 		RestartReason: "the backend is built at startup, and runners are already running against it",
 	},
 	{
+		Key: "agent.backend_only", Label: "Only the runner backend", Env: "ZOOMIES_AGENT_BACKEND_ONLY", Kind: KindBool, Scope: ScopePlatform,
+		Summary:       "Offer only the runner backend above, not every other backend this host happens to have. Turn it on for an agent that shares its machine with another agent's container daemon: an agent removes every runner on its backends that it did not start.",
+		RestartReason: "the backend is built at startup, and runners are already running against it",
+	},
+	{
 		Key: "agent.docker_host", Label: "Docker socket", Env: "ZOOMIES_DOCKER_HOST", Kind: KindString, Scope: ScopePlatform,
 		Summary:       "The Docker or Podman socket. Empty finds one, preferring a rootless socket over the root one.",
 		RestartReason: "the backend is built at startup, and runners are already running against it",

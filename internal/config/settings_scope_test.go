@@ -21,7 +21,7 @@ func TestEverySettingBelongsToTheAudienceItsSectionSays(t *testing.T) {
 	// process puts its work and which daemon it dials. The rest of agent.*
 	// sizes and labels the fleet's runners.
 	platformAgentKeys := map[string]bool{
-		"agent.embedded": true, "agent.backend": true,
+		"agent.embedded": true, "agent.backend": true, "agent.backend_only": true,
 		"agent.work_dir": true, "agent.docker_host": true,
 	}
 

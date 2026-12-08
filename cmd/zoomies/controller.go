@@ -640,18 +640,27 @@ func buildBackends(ctx context.Context, cfg *config.Config, log *slog.Logger) (*
 	configured := func(kind store.BackendKind) bool {
 		return cfg.Agent.Backend == "" || cfg.Agent.Backend == string(kind)
 	}
+	// agent.backend_only: the configured backend and nothing autodetected.
+	// Another agent's daemon on the same machine is not this agent's to
+	// reconcile, and reconciling it removes that agent's runners.
+	offered := func(kind store.BackendKind, visible bool) bool {
+		if cfg.Agent.BackendOnly && cfg.Agent.Backend != "" {
+			return configured(kind)
+		}
+		return configured(kind) || visible
+	}
 	docker := opts
 	docker.Host = hostFor(store.BackendDocker)
 	if b, err := backend.NewDocker(docker); err != nil {
 		log.Debug("the Docker backend is not available on this host", "error", err)
-	} else if configured(b.Kind()) || socketExists(b.SocketPath()) {
+	} else if offered(b.Kind(), socketExists(b.SocketPath())) {
 		backends = append(backends, b)
 	}
 	podman := opts
 	podman.Host = hostFor(store.BackendPodman)
 	if b, err := backend.NewPodman(podman); err != nil {
 		log.Debug("the Podman backend is not available on this host", "error", err)
-	} else if configured(b.Kind()) || socketExists(b.SocketPath()) {
+	} else if offered(b.Kind(), socketExists(b.SocketPath())) {
 		backends = append(backends, b)
 	}
 	if b, err := backend.NewProcess(backend.ProcessOptions{
@@ -664,7 +673,7 @@ func buildBackends(ctx context.Context, cfg *config.Config, log *slog.Logger) (*
 		Logger:                  log,
 	}); err != nil {
 		log.Debug("the process backend could not be prepared", "error", err)
-	} else if configured(b.Kind()) || backend.HasShell() {
+	} else if offered(b.Kind(), backend.HasShell()) {
 		backends = append(backends, b)
 	}
 

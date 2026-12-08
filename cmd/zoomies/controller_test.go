@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,40 @@ func TestBuildBackendsLeavesOutBackendsThisHostVisiblyLacks(t *testing.T) {
 	kinds := reg.Kinds()
 	if len(kinds) != 1 || kinds[0] != store.BackendDocker {
 		t.Fatalf("registered %v, want only the configured docker backend (its socket may be down, and is still reported on)", kinds)
+	}
+}
+
+// A native Mac agent shares its machine with the Linux agent's container
+// daemon. Registering that daemon because its socket exists made the Mac agent
+// reconcile it and remove the Linux agent's runners as orphans (Borg Cube 03,
+// 2026-12-08: GitHub reported each job as "lost communication with the
+// server"). backend_only keeps the agent to the backend it was given.
+func TestBuildBackendsWithBackendOnlyRegistersNothingElse(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "unix://"+sock)
+	t.Setenv("ZOOMIES_STATE_DIR", t.TempDir())
+
+	cfg := config.Default()
+	cfg.Agent.WorkDir = t.TempDir()
+	cfg.Agent.Backend = "process"
+	reg, err := buildBackends(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("buildBackends: %v", err)
+	}
+	if !slices.Contains(reg.Kinds(), store.BackendDocker) {
+		t.Fatalf("without backend_only, a visible Docker socket should still be registered; got %v", reg.Kinds())
+	}
+
+	cfg.Agent.BackendOnly = true
+	reg, err = buildBackends(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("buildBackends: %v", err)
+	}
+	if kinds := reg.Kinds(); len(kinds) != 1 || kinds[0] != store.BackendProcess {
+		t.Fatalf("registered %v, want only the configured process backend", kinds)
 	}
 }
 
