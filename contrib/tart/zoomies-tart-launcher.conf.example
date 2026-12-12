@@ -1,0 +1,7 @@
+# zoomies-tart-launcher.conf: copy beside the launcher and adjust. Shell assignments only.
+TART_HOME=/Users/runner-admin/.tart
+ZOOMIES_TART_BIN=/opt/homebrew/bin/tart
+ZOOMIES_TART_BASE=zoomies-mac-desktop-base
+ZOOMIES_TART_MAX_VMS=2
+# Optional: NAME=value lines (mode 0600) for the guest listener's environment, masked in job logs.
+# ZOOMIES_TART_GUEST_ENV=/Users/runner-admin/.credentials/zoomies-tart-guest.env

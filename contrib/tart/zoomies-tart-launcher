@@ -12,7 +12,11 @@
 # is told to stop, the VM is stopped and deleted. cleanup deletes the VM of a
 # launcher that was killed before it could.
 #
-# Settings (environment):
+# Settings come from the environment or, because the process backend gives the
+# launcher a minimal environment with HOME set to the runner's directory, from
+# zoomies-tart-launcher.conf beside this script (or ZOOMIES_TART_CONFIG): shell
+# assignments of the names below. Set TART_HOME there, since HOME is not yours.
+#   TART_HOME                  Tart's home, holding the base VM (default: tart's own)
 #   ZOOMIES_TART_BASE          base VM to clone (default zoomies-mac-desktop-base)
 #   ZOOMIES_TART_BIN           tart binary (default: tart on PATH)
 #   ZOOMIES_TART_BOOT_TIMEOUT  seconds to wait for the guest agent (default 300)
@@ -21,8 +25,17 @@
 #   ZOOMIES_TART_GUEST_ENV     optional file of NAME=value lines (mode 0600) added to the
 #                              listener's environment in the guest, such as a tool's CI
 #                              licence key. Like the JIT config, it goes over the guest's
-#                              stdin and is never written to the guest's disk.
+#                              stdin and is never written to the guest's disk. Actions
+#                              does not know these values are secrets, so a job-started
+#                              hook masks each one in the job's log before any step runs.
 set -euo pipefail
+
+conf=${ZOOMIES_TART_CONFIG:-$(dirname "$0")/zoomies-tart-launcher.conf}
+if [ -f "$conf" ]; then
+	# shellcheck source=/dev/null
+	. "$conf"
+fi
+if [ -n "${TART_HOME:-}" ]; then export TART_HOME; fi
 
 TART=${ZOOMIES_TART_BIN:-tart}
 BASE=${ZOOMIES_TART_BASE:-zoomies-mac-desktop-base}
@@ -118,8 +131,9 @@ cmd_run() {
 	{ printf '%s\n' "$jit"; [ -z "$guest_env" ] || cat "$guest_env"; } | "$TART" exec -i "$name" /bin/bash -c '
 		set -euo pipefail
 		IFS= read -r jit
+		names=()
 		while IFS= read -r line || [ -n "$line" ]; do
-			if [ -n "$line" ]; then export "$line"; fi
+			if [ -n "$line" ]; then export "$line"; names+=("${line%%=*}"); fi
 		done
 		src=$1 rel=$2
 		shift 2
@@ -127,6 +141,16 @@ cmd_run() {
 		/usr/bin/ditto "$src" "$dst"
 		rm -rf "$dst/_work" "$dst/runner.log" "$dst/vm.log"
 		mkdir -p "$dst/_work"
+		if [ "${#names[@]}" -gt 0 ]; then
+			# The hook names the variables, never their values: it reads them from
+			# the environment the runner passes it.
+			{
+				printf "#!/bin/bash\n"
+				printf "for n in %s; do [ -z \"\${!n:-}\" ] || printf \"::add-mask::%%s\\\\n\" \"\${!n}\"; done\n" "${names[*]}"
+			} >"$dst/mask-guest-env.sh"
+			chmod 700 "$dst/mask-guest-env.sh"
+			export ACTIONS_RUNNER_HOOK_JOB_STARTED=$dst/mask-guest-env.sh
+		fi
 		cd "$dst"
 		ACTIONS_RUNNER_INPUT_JITCONFIG=$jit exec "$dst/$rel" "$@"
 	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" || status=$?
