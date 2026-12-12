@@ -687,6 +687,15 @@ func (b *ProcessBackend) Stop(ctx context.Context, h Handle, timeout time.Durati
 		return nil
 	}
 	if !processAlive(pid) {
+		if b.launcher != "" && runnerGroupAlive(pid) {
+			// A launcher killed outright (SIGKILL, OOM) never ran its own
+			// teardown, so what it started, such as a VM, is still in its group.
+			// Its cleanup removes that by name, and the group drains with it.
+			if err := b.cleanupLaunched(ctx, dir); err != nil {
+				return err
+			}
+			waitFor(ctx, func() bool { return !runnerGroupAlive(pid) }, launcherGroupDrain, 100*time.Millisecond)
+		}
 		if runtime.GOOS == "darwin" && runnerGroupAlive(pid) {
 			return fmt.Errorf("backend: runner leader exited but its process group remains; retaining directory and slot")
 		}
@@ -836,6 +845,10 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 	lease.release()
 	return nil
 }
+
+// launcherGroupDrain is how long Stop waits, after a dead launcher's cleanup,
+// for what the launcher started to leave its process group.
+const launcherGroupDrain = 30 * time.Second
 
 // launcherCleanupTimeout bounds "<launcher> cleanup", which may have to stop
 // and delete a VM.

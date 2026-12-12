@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2086,SC2016,SC2034,SC2001 # mktemp paths have no spaces; check() evals its quoted conditions, which use t0
 # End-to-end check of zoomies-tart-launcher against the stub tart.
 # Usage: contrib/tart/test/launcher-e2e.sh contrib/tart/zoomies-tart-launcher contrib/tart/test/stub-tart (macOS, bash 4+)
 set -uo pipefail
@@ -51,4 +52,13 @@ kill -TERM -- -$lp; wait $lp; code=$?
 sleep 1
 check "SIGTERM: VM deleted" '[ ! -d $T/vms/zoomies-zoomies-agent-pager-mac-desktop-borg-cube-04-tart-ab12 ]'
 echo "term exit=$code"
+# SIGTERM to the launcher alone (not its group) mid-job: the VM goes at once, not when the job ends
+rm -f $T/term.out
+perl -e 'setpgrp(0,0); exec @ARGV' env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run > $T/term.out 2>&1 & lp=$!
+for _ in $(seq 50); do grep -q started $T/term.out 2>/dev/null && break; sleep 0.2; done
+t0=$SECONDS; kill -TERM $lp; wait $lp; code=$?
+check "SIGTERM to the launcher alone: it exits within 10s" '[ $((SECONDS - t0)) -lt 10 ]'
+check "SIGTERM to the launcher alone: exit 143" '[ $code = 143 ]'
+check "SIGTERM to the launcher alone: VM deleted" '[ ! -d $T/vms/zoomies-zoomies-agent-pager-mac-desktop-borg-cube-04-tart-ab12 ]'
+pkill -f "$T/vms" 2>/dev/null || true
 rm -rf "$T"; exit $fail

@@ -153,7 +153,12 @@ cmd_run() {
 		fi
 		cd "$dst"
 		ACTIONS_RUNNER_INPUT_JITCONFIG=$jit exec "$dst/$rel" "$@"
-	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" || status=$?
+	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" &
+	# In the background, because bash runs a TERM trap only once the foreground
+	# command returns: a stop signalled to this script alone would otherwise wait
+	# for the job to end. wait returns at once on a signal, and the EXIT trap
+	# then deletes the VM, which ends the exec.
+	wait $! || status=$?
 	say "the runner in $name exited with $status"
 	exit "$status"
 }

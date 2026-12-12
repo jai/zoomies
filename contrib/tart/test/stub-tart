@@ -8,7 +8,7 @@ case "$cmd" in
 get) [ -d "$root/vms/$1" ] ;;
 clone) mkdir -p "$root/vms/$2/home" ;;
 run) name=${!#}; for a in "$@"; do case "$a" in --dir=*) d=${a#--dir=}; d=${d#*:}; d=${d%:ro}; mkdir -p "$root/vms/$name/home/share"; ln -sfn "$d" "$root/vms/$name/share";; esac; done; trap 'exit 0' TERM; while :; do sleep 1; done ;;
-exec) i=0; [ "$1" = -i ] && { i=1; shift; }; name=$1; shift; [ -d "$root/vms/$name" ] || exit 1
+exec) [ "$1" = -i ] && shift; name=$1; shift; [ -d "$root/vms/$name" ] || exit 1
   [ -L "$root/vms/$name/share" ] || exit 1
   args=(); for a in "$@"; do args+=("${a//\/Volumes\/My Shared Files\/runner/$root/vms/$name/share}"); done
   HOME="$root/vms/$name/home" "${args[@]}" ;;
