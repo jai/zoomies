@@ -18,6 +18,10 @@
 #   ZOOMIES_TART_BOOT_TIMEOUT  seconds to wait for the guest agent (default 300)
 #   ZOOMIES_TART_MAX_VMS       most macOS VMs running at once on this host (default 2,
 #                              the macOS licence's limit for extra instances)
+#   ZOOMIES_TART_GUEST_ENV     optional file of NAME=value lines (mode 0600) added to the
+#                              listener's environment in the guest, such as a tool's CI
+#                              licence key. Like the JIT config, it goes over the guest's
+#                              stdin and is never written to the guest's disk.
 set -euo pipefail
 
 TART=${ZOOMIES_TART_BIN:-tart}
@@ -69,6 +73,18 @@ cmd_run() {
 	local jit=${ACTIONS_RUNNER_INPUT_JITCONFIG:-}
 	unset ACTIONS_RUNNER_INPUT_JITCONFIG
 	[ -n "$jit" ] || { say "no JIT config in ACTIONS_RUNNER_INPUT_JITCONFIG; only ephemeral JIT runners may run in a VM" >&2; exit 2; }
+	local guest_env=${ZOOMIES_TART_GUEST_ENV:-}
+	if [ -n "$guest_env" ]; then
+		[ -f "$guest_env" ] || { say "ZOOMIES_TART_GUEST_ENV names $guest_env, which is not a file" >&2; exit 2; }
+		case "$(stat -f %Lp "$guest_env")" in
+		600 | 400) ;;
+		*) say "$guest_env must be mode 0600, since it holds secrets" >&2; exit 2 ;;
+		esac
+		if grep -qvE '^[A-Za-z_][A-Za-z0-9_]*=.*$' "$guest_env"; then
+			say "every line of $guest_env must be NAME=value" >&2
+			exit 2
+		fi
+	fi
 
 	delete_vm "$name"
 	local running
@@ -95,13 +111,16 @@ cmd_run() {
 	done
 	say "VM $name is up after $((SECONDS - started))s; starting the runner in it"
 
-	# The guest reads the JIT config from stdin, so it is never on a command line
-	# on either side, and never written to the guest's disk.
+	# The guest reads the JIT config, then any NAME=value lines, from stdin, so
+	# none of them is on a command line on either side or written to its disk.
 	local status=0
 	# shellcheck disable=SC2016 # expanded by the guest's bash, not here
-	printf '%s\n' "$jit" | "$TART" exec -i "$name" /bin/bash -c '
+	{ printf '%s\n' "$jit"; [ -z "$guest_env" ] || cat "$guest_env"; } | "$TART" exec -i "$name" /bin/bash -c '
 		set -euo pipefail
 		IFS= read -r jit
+		while IFS= read -r line || [ -n "$line" ]; do
+			if [ -n "$line" ]; then export "$line"; fi
+		done
 		src=$1 rel=$2
 		shift 2
 		dst=$HOME/actions-runner
