@@ -5,7 +5,7 @@
 set -uo pipefail
 L=$1; STUB=$2
 T=$(mktemp -d); export STUB_ROOT=$T; mkdir -p $T/vms
-printf 'TART_HOME=%s\nZOOMIES_TART_BIN=%s\nZOOMIES_TART_BASE=base\nZOOMIES_TART_MAX_VMS=2\nZOOMIES_TART_GUEST_ENV=%s\nZOOMIES_TART_BOOT_TIMEOUT=20\n' "$T" "$STUB" "$T/guest.env" > $T/conf
+printf 'TART_HOME=%s\nZOOMIES_TART_BIN=%s\nZOOMIES_TART_BASE=base\nZOOMIES_TART_MAX_VMS=2\nZOOMIES_TART_GUEST_ENV=%s\nZOOMIES_TART_BOOT_TIMEOUT=20\nZOOMIES_TART_LOCK=%s/lock\n' "$T" "$STUB" "$T/guest.env" "$T" > $T/conf
 printf 'FLOWDECK_LICENSE_KEY=secret-abc123\n' > $T/guest.env; chmod 600 $T/guest.env
 R=$T/runners/zoomies-agent-pager-mac-desktop-borg-cube-04-tart-ab12; mkdir -p $R/bin
 cat > $R/bin/Runner.Listener <<'L'
@@ -41,7 +41,7 @@ rm -rf $T/vms/a $T/vms/b
 sed 's/^ZOOMIES_TART_MAX_VMS=2$/ZOOMIES_TART_MAX_VMS=3/' $T/conf > $T/conf3
 env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf3 ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run >/dev/null 2>&1; code=$?
 check "a limit above two refused (2)" '[ $code = 2 ]'
-check "the lock is released after a refusal" '[ ! -e $T/zoomies-launcher.lock ]'
+check "the lock is released after a refusal" '[ ! -e $T/lock ]'
 # loose guest env perms
 chmod 644 $T/guest.env
 env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run >/dev/null 2>&1; code=$?

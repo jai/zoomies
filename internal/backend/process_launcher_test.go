@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -198,5 +199,27 @@ func TestAKilledLauncherDoesNotLeakItsVMOrSlot(t *testing.T) {
 	cleanups, err := os.ReadFile(filepath.Join(root, "launcher-cleanups.txt"))
 	if err != nil || !strings.Contains(string(cleanups), dir) {
 		t.Fatalf("the launcher was not asked to clean up %s: %q, %v", dir, cleanups, err)
+	}
+}
+
+// A start that fails after the launcher began, for example because the launcher
+// was killed before its process could be recorded, still asks the launcher to
+// clean up: it may already have cloned a VM.
+func TestAFailedStartAsksTheLauncherToCleanUp(t *testing.T) {
+	requireUnix(t)
+	b, root := newLaunchedProcessBackend(t)
+	identifyProcess = func(int) (string, error) { return "", errors.New("the process is gone") }
+	t.Cleanup(func() { identifyProcess = processIdentity })
+
+	if _, err := b.Create(context.Background(), processSpec()); err == nil {
+		t.Fatal("create succeeded although the process could not be recorded")
+	}
+	cleanups, err := os.ReadFile(filepath.Join(root, "launcher-cleanups.txt"))
+	if err != nil || len(strings.TrimSpace(string(cleanups))) == 0 {
+		t.Fatalf("the launcher was not asked to clean up after a failed start: %q, %v", cleanups, err)
+	}
+	dir := strings.TrimSpace(string(cleanups))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the runner directory survived a failed start that was cleaned up: %v", err)
 	}
 }

@@ -22,6 +22,7 @@
 #   ZOOMIES_TART_BOOT_TIMEOUT  seconds to wait for the guest agent (default 300)
 #   ZOOMIES_TART_MAX_VMS       most macOS VMs running at once on this host (default 2,
 #                              the macOS licence's limit for extra instances)
+#   ZOOMIES_TART_LOCK          the host-wide lock file (default /tmp/zoomies-tart-launcher.lock)
 #   ZOOMIES_TART_GUEST_ENV     optional file of NAME=value lines (mode 0600) added to the
 #                              listener's environment in the guest, such as a tool's CI
 #                              licence key. Like the JIT config, it goes over the guest's
@@ -44,7 +45,8 @@ MAX_VMS=${ZOOMIES_TART_MAX_VMS:-2}
 # The macOS licence (SLA 2B(iii)) allows two extra macOS instances per Mac. A
 # setting can lower the limit, never raise it.
 LICENCE_VMS=2
-LOCK="${TART_HOME:-$HOME/.tart}/zoomies-launcher.lock"
+# One lock for the whole Mac, whichever user or TART_HOME a launcher runs with.
+LOCK=${ZOOMIES_TART_LOCK:-/tmp/zoomies-tart-launcher.lock}
 SHARE=runner
 GUEST_SHARE="/Volumes/My Shared Files/$SHARE"
 
@@ -66,14 +68,18 @@ delete_vm() {
 	say "deleted VM $name"
 }
 
-# Counts the macOS VMs that run here, and this launcher's clones that do not run
-# yet, so two launchers starting at once cannot both see room for one more.
+# Counts the VMs on this Mac: the larger of what this TART_HOME lists (running,
+# plus this launcher's clones that do not run yet) and the Virtualization.framework
+# VM processes of every user, which also sees other users' and other tools' VMs.
 running_vms() {
-	"$TART" list --source local --format json |
-		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running" or v.get("Name", "").startswith("zoomies-zoomies-")))'
+	local listed host
+	listed=$("$TART" list --source local --format json |
+		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running" or v.get("Name", "").startswith("zoomies-zoomies-")))')
+	host=$(/usr/bin/pgrep -f 'com\.apple\.Virtualization\.VirtualMachine' | wc -l | tr -d ' ')
+	if [ "$host" -gt "$listed" ]; then echo "$host"; else echo "$listed"; fi
 }
 
-# take_lock serialises count-and-clone across launchers. shlock removes a lock
+# take_lock serialises count, clone and boot across launchers. shlock removes a lock
 # whose holder is dead.
 take_lock() {
 	local waited=0
@@ -139,7 +145,6 @@ cmd_run() {
 	fi
 	say "cloning $BASE to $name"
 	"$TART" clone "$BASE" "$name"
-	drop_lock
 	"$TART" run --no-graphics --no-clipboard --dir="$SHARE:$dir:ro" "$name" >"$dir/vm.log" 2>&1 &
 	vm_pid=$!
 
@@ -149,6 +154,8 @@ cmd_run() {
 		[ $((SECONDS - started)) -lt "$BOOT_TIMEOUT" ] || { say "the guest agent did not answer within ${BOOT_TIMEOUT}s" >&2; exit 1; }
 		sleep 2
 	done
+	# Held until now, so the next launcher's count sees this VM's process.
+	drop_lock
 	say "VM $name is up after $((SECONDS - started))s; starting the runner in it"
 
 	# The guest reads the JIT config, then any NAME=value lines, from stdin, so

@@ -331,6 +331,12 @@ func (b *ProcessBackend) CreateWithResult(ctx context.Context, spec Spec) (Creat
 	if err := b.start(dir, args, env, spec, version); err != nil {
 		if errors.Is(err, errProcessStillRunning) {
 			startedOK = true // A surviving process retains its directory and reservation.
+		} else if cerr := b.cleanupLaunched(ctx, dir); cerr != nil {
+			// A launcher that died after making something, such as a VM clone,
+			// before this start was recorded: keep the directory and the
+			// reservation until a later removal cleans up after it.
+			startedOK = true
+			return CreateResult{}, errors.Join(err, cerr)
 		} else {
 			_ = os.RemoveAll(dir)
 		}
@@ -439,7 +445,7 @@ func (b *ProcessBackend) start(dir string, args, env []string, spec Spec, versio
 		CreatedAt: now,
 		StartedAt: now,
 	}
-	meta.ProcessIdentity, err = processIdentity(meta.PID)
+	meta.ProcessIdentity, err = identifyProcess(meta.PID)
 	if err != nil {
 		return fmt.Errorf("recording native process identity: %w", err)
 	}
@@ -845,6 +851,10 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 	lease.release()
 	return nil
 }
+
+// identifyProcess is processIdentity, replaceable so a test can fail a start
+// after its process has begun.
+var identifyProcess = processIdentity
 
 // launcherGroupDrain is how long Stop waits, after a dead launcher's cleanup,
 // for what the launcher started to leave its process group.
