@@ -139,3 +139,35 @@ func TestSaveRefusesATailcatHostWithNoTunnelAddress(t *testing.T) {
 		t.Fatal("Save accepted a tailcat host with no tunnel address")
 	}
 }
+
+// An operator who keeps the token in a credentials folder links agent.json to
+// it. Saving writes through the link, so the token never lands in the work
+// directory and the link survives a re-join.
+func TestSaveWritesThroughASymlinkedStateFile(t *testing.T) {
+	work, creds := t.TempDir(), t.TempDir()
+	real := filepath.Join(creds, "zoomies-agent.json")
+	if err := os.WriteFile(real, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := StatePath(work)
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	want := Credentials{HostID: "host-1", AgentToken: "secret-token", Controller: "https://controller:8080"}
+	if err := Save(link, want); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("agent.json is no longer a symlink: %v, %v", info, err)
+	}
+	if info, err := os.Stat(real); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the linked file is not mode 0600: %v, %v", info, err)
+	}
+	got, err := Load(link)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got.HostID != want.HostID || got.AgentToken != want.AgentToken {
+		t.Fatalf("loaded %+v, want %+v", got, want)
+	}
+}

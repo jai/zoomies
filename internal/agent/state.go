@@ -97,6 +97,12 @@ func Save(path string, c Credentials) error {
 	if !c.Valid() {
 		return errors.New("agent: refusing to save credentials without a host ID and agent token; the controller's join response was incomplete")
 	}
+	// An operator may keep the token outside the work directory, in a
+	// credentials folder, with agent.json a symlink to it. The rename below
+	// would replace the link with a regular file, so write the file it names.
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("agent: creating agent state directory %s: %w", dir, err)

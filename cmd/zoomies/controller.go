@@ -670,6 +670,7 @@ func buildBackends(ctx context.Context, cfg *config.Config, log *slog.Logger) (*
 		RunnerSHA256:            cfg.Agent.RunnerSHA256,
 		AllowUnverifiedDownload: cfg.Agent.AllowUnverifiedRunnerDownload,
 		DownloadBaseURL:         cfg.Agent.RunnerDownloadURL,
+		Launcher:                cfg.Agent.ProcessLauncher,
 		Logger:                  log,
 	}); err != nil {
 		log.Debug("the process backend could not be prepared", "error", err)
