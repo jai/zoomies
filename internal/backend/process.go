@@ -100,8 +100,17 @@ type ProcessOptions struct {
 	// DownloadBaseURL overrides where releases are fetched from, for hosts that
 	// mirror them internally.
 	DownloadBaseURL string
-	HTTPClient      *http.Client
-	Logger          *slog.Logger
+	// Launcher, when set, is an executable that runs each runner somewhere
+	// other than this host's own session, such as a disposable VM. The
+	// backend runs "<launcher> run <runner dir> <listener> <args...>" in place
+	// of the listener, with the listener's environment, and treats the
+	// launcher's process as the runner's. Before deleting a runner directory
+	// it runs "<launcher> cleanup <runner dir>", which must remove whatever the
+	// run made and exit 0 once it is gone, so a launcher killed without
+	// cleaning up leaves nothing behind. Empty runs the listener directly.
+	Launcher   string
+	HTTPClient *http.Client
+	Logger     *slog.Logger
 }
 
 // ProcessBackend runs runners as ordinary processes on the host.
@@ -112,6 +121,7 @@ type ProcessBackend struct {
 	sha256          string
 	allowUnverified bool
 	baseURL         string
+	launcher        string
 	http            *http.Client
 	log             *slog.Logger
 
@@ -165,6 +175,7 @@ func NewProcess(opts ProcessOptions) (*ProcessBackend, error) {
 		sha256:          strings.ToLower(strings.TrimSpace(opts.RunnerSHA256)),
 		allowUnverified: opts.AllowUnverifiedDownload,
 		baseURL:         base,
+		launcher:        strings.TrimSpace(opts.Launcher),
 		http:            client,
 		log:             log.With("backend", string(store.BackendProcess)),
 		running:         make(map[string]*child),
@@ -320,6 +331,12 @@ func (b *ProcessBackend) CreateWithResult(ctx context.Context, spec Spec) (Creat
 	if err := b.start(dir, args, env, spec, version); err != nil {
 		if errors.Is(err, errProcessStillRunning) {
 			startedOK = true // A surviving process retains its directory and reservation.
+		} else if cerr := b.cleanupLaunched(ctx, dir); cerr != nil {
+			// A launcher that died after making something, such as a VM clone,
+			// before this start was recorded: keep the directory and the
+			// reservation until a later removal cleans up after it.
+			startedOK = true
+			return CreateResult{}, errors.Join(err, cerr)
 		} else {
 			_ = os.RemoveAll(dir)
 		}
@@ -394,6 +411,9 @@ func (b *ProcessBackend) start(dir string, args, env []string, spec Spec, versio
 	// The command deliberately does not carry a context: the runner must outlive
 	// the create call, and the agent's own shutdown must not kill a job.
 	cmd := exec.Command(bin, args...)
+	if b.launcher != "" {
+		cmd = exec.Command(b.launcher, append([]string{"run", dir, bin}, args...)...)
+	}
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = logFile
@@ -425,7 +445,7 @@ func (b *ProcessBackend) start(dir string, args, env []string, spec Spec, versio
 		CreatedAt: now,
 		StartedAt: now,
 	}
-	meta.ProcessIdentity, err = processIdentity(meta.PID)
+	meta.ProcessIdentity, err = identifyProcess(meta.PID)
 	if err != nil {
 		return fmt.Errorf("recording native process identity: %w", err)
 	}
@@ -673,6 +693,15 @@ func (b *ProcessBackend) Stop(ctx context.Context, h Handle, timeout time.Durati
 		return nil
 	}
 	if !processAlive(pid) {
+		if b.launcher != "" && runnerGroupAlive(pid) {
+			// A launcher killed outright (SIGKILL, OOM) never ran its own
+			// teardown, so what it started, such as a VM, is still in its group.
+			// Its cleanup removes that by name, and the group drains with it.
+			if err := b.cleanupLaunched(ctx, dir); err != nil {
+				return err
+			}
+			waitFor(ctx, func() bool { return !runnerGroupAlive(pid) }, launcherGroupDrain, 100*time.Millisecond)
+		}
 		if runtime.GOOS == "darwin" && runnerGroupAlive(pid) {
 			return fmt.Errorf("backend: runner leader exited but its process group remains; retaining directory and slot")
 		}
@@ -813,10 +842,41 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 			"dir", dir, "waited", reapGrace)
 	}
 
+	if err := b.cleanupLaunched(ctx, dir); err != nil {
+		return err
+	}
 	if err := removeAllRetry(ctx, dir, removeGrace, os.RemoveAll); err != nil {
 		return fmt.Errorf("backend: removing the runner directory %s: %w", dir, err)
 	}
 	lease.release()
+	return nil
+}
+
+// identifyProcess is processIdentity, replaceable so a test can fail a start
+// after its process has begun.
+var identifyProcess = processIdentity
+
+// launcherGroupDrain is how long Stop waits, after a dead launcher's cleanup,
+// for what the launcher started to leave its process group.
+const launcherGroupDrain = 30 * time.Second
+
+// launcherCleanupTimeout bounds "<launcher> cleanup", which may have to stop
+// and delete a VM.
+const launcherCleanupTimeout = 3 * time.Minute
+
+// cleanupLaunched asks the launcher to remove what it made for the runner in
+// dir. A failure keeps the directory, and with it the slot, so the next pass
+// tries again rather than leaking whatever the launcher could not remove.
+func (b *ProcessBackend) cleanupLaunched(ctx context.Context, dir string) error {
+	if b.launcher == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, launcherCleanupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, b.launcher, "cleanup", dir).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("backend: the launcher could not clean up after the runner in %s, so its directory and slot are kept: %w; the last output was: %s", dir, err, lastLine(out))
+	}
 	return nil
 }
 

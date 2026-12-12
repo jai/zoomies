@@ -1,0 +1,207 @@
+#!/bin/bash
+# zoomies-tart-launcher runs one Zoomies native runner in a fresh Tart macOS VM.
+#
+# The process backend calls it when agent.process_launcher names it:
+#   zoomies-tart-launcher run <runner dir> <listener> <args...>
+#   zoomies-tart-launcher cleanup <runner dir>
+#
+# run clones the base VM, boots it without a host window, copies the runner tree
+# in from a read-only shared folder, and runs the listener in the guest with the
+# job's single-use JIT config, which it reads from ACTIONS_RUNNER_INPUT_JITCONFIG
+# and hands over on the guest's stdin. When the listener exits, or the launcher
+# is told to stop, the VM is stopped and deleted. cleanup deletes the VM of a
+# launcher that was killed before it could.
+#
+# Settings come from the environment or, because the process backend gives the
+# launcher a minimal environment with HOME set to the runner's directory, from
+# zoomies-tart-launcher.conf beside this script (or ZOOMIES_TART_CONFIG): shell
+# assignments of the names below. Set TART_HOME there, since HOME is not yours.
+#   TART_HOME                  Tart's home, holding the base VM (default: tart's own)
+#   ZOOMIES_TART_BASE          base VM to clone (default zoomies-mac-desktop-base)
+#   ZOOMIES_TART_BIN           tart binary (default: tart on PATH)
+#   ZOOMIES_TART_BOOT_TIMEOUT  seconds to wait for the guest agent (default 300)
+#   ZOOMIES_TART_MAX_VMS       most macOS VMs running at once on this host (default 2,
+#                              the macOS licence's limit for extra instances)
+#   ZOOMIES_TART_LOCK          the host-wide lock file (default /tmp/zoomies-tart-launcher.lock)
+#   ZOOMIES_TART_GUEST_ENV     optional file of NAME=value lines (mode 0600) added to the
+#                              listener's environment in the guest, such as a tool's CI
+#                              licence key. Like the JIT config, it goes over the guest's
+#                              stdin and is never written to the guest's disk. Actions
+#                              does not know these values are secrets, so a job-started
+#                              hook masks each one in the job's log before any step runs.
+set -euo pipefail
+
+conf=${ZOOMIES_TART_CONFIG:-$(dirname "$0")/zoomies-tart-launcher.conf}
+if [ -f "$conf" ]; then
+	# shellcheck source=/dev/null
+	. "$conf"
+fi
+if [ -n "${TART_HOME:-}" ]; then export TART_HOME; fi
+
+TART=${ZOOMIES_TART_BIN:-tart}
+BASE=${ZOOMIES_TART_BASE:-zoomies-mac-desktop-base}
+BOOT_TIMEOUT=${ZOOMIES_TART_BOOT_TIMEOUT:-300}
+MAX_VMS=${ZOOMIES_TART_MAX_VMS:-2}
+# The macOS licence (SLA 2B(iii)) allows two extra macOS instances per Mac. A
+# setting can lower the limit, never raise it.
+LICENCE_VMS=2
+# One lock for the whole Mac, whichever user or TART_HOME a launcher runs with.
+LOCK=${ZOOMIES_TART_LOCK:-/tmp/zoomies-tart-launcher.lock}
+SHARE=runner
+GUEST_SHARE="/Volumes/My Shared Files/$SHARE"
+
+say() { printf 'zoomies-tart-launcher: %s\n' "$*"; }
+
+vm_name() {
+	local base
+	base=$(basename "$1")
+	printf 'zoomies-%s' "${base//[^A-Za-z0-9-]/-}"
+}
+
+vm_exists() { "$TART" get "$1" >/dev/null 2>&1; }
+
+delete_vm() {
+	local name=$1
+	vm_exists "$name" || return 0
+	"$TART" stop --timeout 10 "$name" >/dev/null 2>&1 || true
+	"$TART" delete "$name"
+	say "deleted VM $name"
+}
+
+# Counts the VMs on this Mac: the larger of what this TART_HOME lists (running,
+# plus this launcher's clones that do not run yet) and the Virtualization.framework
+# VM processes of every user, which also sees other users' and other tools' VMs.
+running_vms() {
+	local listed host
+	listed=$("$TART" list --source local --format json |
+		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running" or v.get("Name", "").startswith("zoomies-zoomies-")))')
+	host=$(/usr/bin/pgrep -f 'com\.apple\.Virtualization\.VirtualMachine' | wc -l | tr -d ' ')
+	if [ "$host" -gt "$listed" ]; then echo "$host"; else echo "$listed"; fi
+}
+
+# take_lock serialises count, clone and boot across launchers. shlock removes a lock
+# whose holder is dead.
+take_lock() {
+	local waited=0
+	until /usr/bin/shlock -f "$LOCK" -p $$; do
+		[ "$waited" -lt 120 ] || { say "could not take $LOCK in 120s" >&2; exit 75; }
+		sleep 1
+		waited=$((waited + 1))
+	done
+	locked=1
+}
+drop_lock() { [ -z "${locked:-}" ] || { rm -f "$LOCK"; locked=; }; }
+
+cmd_cleanup() {
+	[ $# -eq 1 ] || { say "usage: cleanup <runner dir>" >&2; exit 2; }
+	delete_vm "$(vm_name "$1")"
+}
+
+cmd_run() {
+	[ $# -ge 2 ] || { say "usage: run <runner dir> <listener> <args...>" >&2; exit 2; }
+	local dir=$1 listener=$2
+	shift 2
+	case "$listener" in
+	"$dir"/*) ;;
+	*) say "the listener $listener is not inside $dir" >&2; exit 2 ;;
+	esac
+	local rel=${listener#"$dir"/}
+	local name
+	name=$(vm_name "$dir")
+	local jit=${ACTIONS_RUNNER_INPUT_JITCONFIG:-}
+	unset ACTIONS_RUNNER_INPUT_JITCONFIG
+	[ -n "$jit" ] || { say "no JIT config in ACTIONS_RUNNER_INPUT_JITCONFIG; only ephemeral JIT runners may run in a VM" >&2; exit 2; }
+	local guest_env=${ZOOMIES_TART_GUEST_ENV:-}
+	if [ -n "$guest_env" ]; then
+		[ -f "$guest_env" ] || { say "ZOOMIES_TART_GUEST_ENV names $guest_env, which is not a file" >&2; exit 2; }
+		case "$(stat -f %Lp "$guest_env")" in
+		600 | 400) ;;
+		*) say "$guest_env must be mode 0600, since it holds secrets" >&2; exit 2 ;;
+		esac
+		if grep -qvE '^[A-Za-z_][A-Za-z0-9_]*=.*$' "$guest_env"; then
+			say "every line of $guest_env must be NAME=value" >&2
+			exit 2
+		fi
+	fi
+
+	case "$MAX_VMS" in '' | *[!0-9]*) say "ZOOMIES_TART_MAX_VMS must be a number" >&2; exit 2 ;; esac
+	if [ "$MAX_VMS" -gt "$LICENCE_VMS" ]; then
+		say "ZOOMIES_TART_MAX_VMS is $MAX_VMS, but the macOS licence allows $LICENCE_VMS VMs per Mac" >&2
+		exit 2
+	fi
+
+	vm_pid=
+	locked=
+	trap 'trap - EXIT; drop_lock; [ -z "$vm_pid" ] || kill "$vm_pid" 2>/dev/null || true; delete_vm "$name"' EXIT
+	trap 'exit 143' TERM INT HUP
+
+	take_lock
+	delete_vm "$name"
+	local running
+	running=$(running_vms)
+	if [ "$running" -ge "$MAX_VMS" ]; then
+		say "$running macOS VMs already run here and the limit is $MAX_VMS; not starting another" >&2
+		exit 75
+	fi
+	say "cloning $BASE to $name"
+	"$TART" clone "$BASE" "$name"
+	"$TART" run --no-graphics --no-clipboard --dir="$SHARE:$dir:ro" "$name" >"$dir/vm.log" 2>&1 &
+	vm_pid=$!
+
+	local started=$SECONDS
+	until "$TART" exec "$name" /usr/bin/true >/dev/null 2>&1; do
+		kill -0 "$vm_pid" 2>/dev/null || { say "the VM exited while booting; see $dir/vm.log" >&2; exit 1; }
+		[ $((SECONDS - started)) -lt "$BOOT_TIMEOUT" ] || { say "the guest agent did not answer within ${BOOT_TIMEOUT}s" >&2; exit 1; }
+		sleep 2
+	done
+	# Held until now, so the next launcher's count sees this VM's process.
+	drop_lock
+	say "VM $name is up after $((SECONDS - started))s; starting the runner in it"
+
+	# The guest reads the JIT config, then any NAME=value lines, from stdin, so
+	# none of them is on a command line on either side or written to its disk.
+	local status=0
+	# shellcheck disable=SC2016 # expanded by the guest's bash, not here
+	{ printf '%s\n' "$jit"; [ -z "$guest_env" ] || cat "$guest_env"; } | "$TART" exec -i "$name" /bin/bash -c '
+		set -euo pipefail
+		IFS= read -r jit
+		names=()
+		while IFS= read -r line || [ -n "$line" ]; do
+			if [ -n "$line" ]; then export "$line"; names+=("${line%%=*}"); fi
+		done
+		src=$1 rel=$2
+		shift 2
+		dst=$HOME/actions-runner
+		/usr/bin/ditto "$src" "$dst"
+		rm -rf "$dst/_work" "$dst/runner.log" "$dst/vm.log"
+		mkdir -p "$dst/_work"
+		if [ "${#names[@]}" -gt 0 ]; then
+			# The hook names the variables, never their values: it reads them from
+			# the environment the runner passes it.
+			{
+				printf "#!/bin/bash\n"
+				printf "for n in %s; do [ -z \"\${!n:-}\" ] || printf \"::add-mask::%%s\\\\n\" \"\${!n}\"; done\n" "${names[*]}"
+			} >"$dst/mask-guest-env.sh"
+			chmod 700 "$dst/mask-guest-env.sh"
+			export ACTIONS_RUNNER_HOOK_JOB_STARTED=$dst/mask-guest-env.sh
+		fi
+		cd "$dst"
+		ACTIONS_RUNNER_INPUT_JITCONFIG=$jit exec "$dst/$rel" "$@"
+	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" > >(grep --line-buffered -v '^::add-mask::') &
+	# The guest's output becomes this host's runner.log. A mask command carries the
+	# value it masks, so it is dropped here; the job log GitHub keeps gets it from
+	# the runner in the guest, not from this stream.
+	# In the background, because bash runs a TERM trap only once the foreground
+	# command returns: a stop signalled to this script alone would otherwise wait
+	# for the job to end. wait returns at once on a signal, and the EXIT trap
+	# then deletes the VM, which ends the exec.
+	wait $! || status=$?
+	say "the runner in $name exited with $status"
+	exit "$status"
+}
+
+case "${1:-}" in
+run) shift; cmd_run "$@" ;;
+cleanup) shift; cmd_cleanup "$@" ;;
+*) say "usage: $0 run <runner dir> <listener> <args...> | cleanup <runner dir>" >&2; exit 2 ;;
+esac

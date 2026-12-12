@@ -1,0 +1,19 @@
+#!/bin/bash
+# Stub tart for launcher tests: VMs are directories under $STUB_ROOT; exec runs locally with HOME=<vm dir>.
+set -euo pipefail
+root=${STUB_ROOT:?}
+echo "tart $*" >> "$root/calls.log"
+cmd=$1; shift
+case "$cmd" in
+get) [ -d "$root/vms/$1" ] ;;
+clone) mkdir -p "$root/vms/$2/home" ;;
+run) name=${!#}; for a in "$@"; do case "$a" in --dir=*) d=${a#--dir=}; d=${d#*:}; d=${d%:ro}; mkdir -p "$root/vms/$name/home/share"; ln -sfn "$d" "$root/vms/$name/share";; esac; done; trap 'exit 0' TERM; while :; do sleep 1; done ;;
+exec) [ "$1" = -i ] && shift; name=$1; shift; [ -d "$root/vms/$name" ] || exit 1
+  [ -L "$root/vms/$name/share" ] || exit 1
+  args=(); for a in "$@"; do args+=("${a//\/Volumes\/My Shared Files\/runner/$root/vms/$name/share}"); done
+  HOME="$root/vms/$name/home" "${args[@]}" ;;
+stop) : ;;
+delete) rm -rf "$root/vms/$1" ;;
+list) printf '['; first=1; for v in "$root"/vms/*; do [ -d "$v" ] || continue; [ $first = 1 ] || printf ,; first=0; printf '{"Name":"%s","Running":true}' "$(basename "$v")"; done; printf ']\n' ;;
+*) echo "stub: $cmd" >&2; exit 2 ;;
+esac

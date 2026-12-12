@@ -97,6 +97,15 @@ func Save(path string, c Credentials) error {
 	if !c.Valid() {
 		return errors.New("agent: refusing to save credentials without a host ID and agent token; the controller's join response was incomplete")
 	}
+	// An operator may keep the token outside the work directory, in a
+	// credentials folder, with agent.json a symlink to it. The rename below
+	// would replace the link with a regular file, so write the file it names.
+	if target, err := filepath.EvalSymlinks(path); err == nil && target != path {
+		if err := checkLinkTarget(filepath.Dir(target)); err != nil {
+			return err
+		}
+		path = target
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("agent: creating agent state directory %s: %w", dir, err)
@@ -142,6 +151,23 @@ func Save(path string, c Credentials) error {
 	// Load reports as not joined rather than as garbage.
 	if runtime.GOOS != "windows" {
 		_ = syncDir(dir)
+	}
+	return nil
+}
+
+// checkLinkTarget refuses a folder that other users can write to as the home of
+// a token that agent.json links to: whoever can write there can swap the file
+// the token is written to. Windows has no such mode bits, so it is not checked.
+func checkLinkTarget(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("agent: checking %s, where agent.json links to: %w", dir, err)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("agent: agent.json links into %s, which other users can write to (mode %04o); keep the token in a folder only its owner can write", dir, info.Mode().Perm())
 	}
 	return nil
 }
