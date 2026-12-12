@@ -227,6 +227,8 @@ jobs:
               # are also prose to internal/docs, as everything under .github/ is.
               .github/scripts/*) installer=true; docs=true ;;
               internal/backend/toolfill.sh) go=true; installer=true ;;
+              # The Tart launcher and its check, run by hand on a Mac host.
+              contrib/*) installer=true ;;
               # Prose, and the workflows. internal/docs tests the problem-code
               # table, the README, the workflows and the roadmap against the
               # code, and internal/naming the image table; those two packages
@@ -1358,6 +1360,8 @@ jobs:
           shellcheck -s sh test/runner-image/check.sh
           dash -n test/runner-image/dnf-check.sh
           shellcheck -s sh test/runner-image/dnf-check.sh
+          # contrib/: bash, run on a Mac host by an operator rather than released.
+          shellcheck contrib/tart/zoomies-tart-launcher contrib/tart/test/launcher-e2e.sh contrib/tart/test/stub-tart
           # Both image workflows and make invoke this directly. Shell syntax
           # checks alone accepted mode 0644 and every release leg then failed.
           test -x test/runner-image/check.sh || { echo "::error::test/runner-image/check.sh must be executable"; exit 1; }

@@ -144,6 +144,9 @@ func TestSaveRefusesATailcatHostWithNoTunnelAddress(t *testing.T) {
 // it. Saving writes through the link, so the token never lands in the work
 // directory and the link survives a re-join.
 func TestSaveWritesThroughASymlinkedStateFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a symlink on Windows needs a privilege the test runner does not have")
+	}
 	work, creds := t.TempDir(), t.TempDir()
 	real := filepath.Join(creds, "zoomies-agent.json")
 	if err := os.WriteFile(real, nil, 0o600); err != nil {

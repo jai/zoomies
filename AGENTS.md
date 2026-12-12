@@ -237,6 +237,8 @@ web/                the Svelte 5 UI
 test/e2e            the Docker end-to-end test, behind the `e2e` build tag
 api/openapi.yaml    the API contract both clients are generated from
 deploy/             the controller and runner images, and the runner entrypoint
+contrib/            add-ons an operator installs by hand, outside the release: contrib/tart
+                    runs each native runner in a disposable Tart macOS VM
 design/             the Mission Control style review: concept images and their validation
 docker-compose.yml  the compose deployment, at the root so it is the one people find
 docs/               the zoomies.sh site, built by mkdocs.yml
