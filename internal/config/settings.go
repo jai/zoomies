@@ -486,6 +486,10 @@ var registry = buildRegistry([]Setting{
 		Summary:       "Host-local JSON policy for reserving a slot before registering a native runner.",
 		RestartReason: "the process backend is built with it",
 	}, {
+		Key: "agent.process_launcher", Label: "Native runner launcher", Env: "ZOOMIES_AGENT_PROCESS_LAUNCHER", Kind: KindString, Scope: ScopeInstance,
+		Summary:       "Executable that runs each native runner, for example in a disposable VM: called as `run <dir> <listener> <args>` and `cleanup <dir>`. Empty runs the listener directly.",
+		RestartReason: "the process backend is built with it",
+	}, {
 		Key: "agent.finished_retention", Label: "Keep finished containers for", Env: "ZOOMIES_AGENT_FINISHED_RETENTION", Kind: KindDuration, Scope: ScopeInstance,
 		Summary:       "How long a finished runner's container stays on the host before the agent deletes it. It is the window for reading a finished runner's log, and it is host disk: 0 deletes on the next pass.",
 		RestartReason: "the agent is told its retention when it starts",

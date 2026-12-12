@@ -825,6 +825,9 @@ type Agent struct {
 	// container per job for this long.
 	FinishedRetention    time.Duration `yaml:"finished_retention"`
 	ProcessAdmissionFile string        `yaml:"process_admission_file"`
+	// ProcessLauncher runs each native runner through an executable, such as
+	// one that starts it in a disposable VM. See backend.ProcessOptions.Launcher.
+	ProcessLauncher string `yaml:"process_launcher"`
 	// PrewarmTimeout bounds background work separately from foreground starts.
 	PrewarmTimeout time.Duration `yaml:"prewarm_timeout"`
 	PrewarmJitter  time.Duration `yaml:"prewarm_jitter"`

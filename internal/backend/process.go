@@ -100,8 +100,17 @@ type ProcessOptions struct {
 	// DownloadBaseURL overrides where releases are fetched from, for hosts that
 	// mirror them internally.
 	DownloadBaseURL string
-	HTTPClient      *http.Client
-	Logger          *slog.Logger
+	// Launcher, when set, is an executable that runs each runner somewhere
+	// other than this host's own session, such as a disposable VM. The
+	// backend runs "<launcher> run <runner dir> <listener> <args...>" in place
+	// of the listener, with the listener's environment, and treats the
+	// launcher's process as the runner's. Before deleting a runner directory
+	// it runs "<launcher> cleanup <runner dir>", which must remove whatever the
+	// run made and exit 0 once it is gone, so a launcher killed without
+	// cleaning up leaves nothing behind. Empty runs the listener directly.
+	Launcher   string
+	HTTPClient *http.Client
+	Logger     *slog.Logger
 }
 
 // ProcessBackend runs runners as ordinary processes on the host.
@@ -112,6 +121,7 @@ type ProcessBackend struct {
 	sha256          string
 	allowUnverified bool
 	baseURL         string
+	launcher        string
 	http            *http.Client
 	log             *slog.Logger
 
@@ -165,6 +175,7 @@ func NewProcess(opts ProcessOptions) (*ProcessBackend, error) {
 		sha256:          strings.ToLower(strings.TrimSpace(opts.RunnerSHA256)),
 		allowUnverified: opts.AllowUnverifiedDownload,
 		baseURL:         base,
+		launcher:        strings.TrimSpace(opts.Launcher),
 		http:            client,
 		log:             log.With("backend", string(store.BackendProcess)),
 		running:         make(map[string]*child),
@@ -394,6 +405,9 @@ func (b *ProcessBackend) start(dir string, args, env []string, spec Spec, versio
 	// The command deliberately does not carry a context: the runner must outlive
 	// the create call, and the agent's own shutdown must not kill a job.
 	cmd := exec.Command(bin, args...)
+	if b.launcher != "" {
+		cmd = exec.Command(b.launcher, append([]string{"run", dir, bin}, args...)...)
+	}
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = logFile
@@ -813,10 +827,33 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 			"dir", dir, "waited", reapGrace)
 	}
 
+	if err := b.cleanupLaunched(ctx, dir); err != nil {
+		return err
+	}
 	if err := removeAllRetry(ctx, dir, removeGrace, os.RemoveAll); err != nil {
 		return fmt.Errorf("backend: removing the runner directory %s: %w", dir, err)
 	}
 	lease.release()
+	return nil
+}
+
+// launcherCleanupTimeout bounds "<launcher> cleanup", which may have to stop
+// and delete a VM.
+const launcherCleanupTimeout = 3 * time.Minute
+
+// cleanupLaunched asks the launcher to remove what it made for the runner in
+// dir. A failure keeps the directory, and with it the slot, so the next pass
+// tries again rather than leaking whatever the launcher could not remove.
+func (b *ProcessBackend) cleanupLaunched(ctx context.Context, dir string) error {
+	if b.launcher == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, launcherCleanupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, b.launcher, "cleanup", dir).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("backend: the launcher could not clean up after the runner in %s, so its directory and slot are kept: %w; the last output was: %s", dir, err, lastLine(out))
+	}
 	return nil
 }
 

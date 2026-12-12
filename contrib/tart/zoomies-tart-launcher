@@ -1,0 +1,122 @@
+#!/bin/bash
+# zoomies-tart-launcher runs one Zoomies native runner in a fresh Tart macOS VM.
+#
+# The process backend calls it when agent.process_launcher names it:
+#   zoomies-tart-launcher run <runner dir> <listener> <args...>
+#   zoomies-tart-launcher cleanup <runner dir>
+#
+# run clones the base VM, boots it without a host window, copies the runner tree
+# in from a read-only shared folder, and runs the listener in the guest with the
+# job's single-use JIT config, which it reads from ACTIONS_RUNNER_INPUT_JITCONFIG
+# and hands over on the guest's stdin. When the listener exits, or the launcher
+# is told to stop, the VM is stopped and deleted. cleanup deletes the VM of a
+# launcher that was killed before it could.
+#
+# Settings (environment):
+#   ZOOMIES_TART_BASE          base VM to clone (default zoomies-mac-desktop-base)
+#   ZOOMIES_TART_BIN           tart binary (default: tart on PATH)
+#   ZOOMIES_TART_BOOT_TIMEOUT  seconds to wait for the guest agent (default 300)
+#   ZOOMIES_TART_MAX_VMS       most macOS VMs running at once on this host (default 2,
+#                              the macOS licence's limit for extra instances)
+set -euo pipefail
+
+TART=${ZOOMIES_TART_BIN:-tart}
+BASE=${ZOOMIES_TART_BASE:-zoomies-mac-desktop-base}
+BOOT_TIMEOUT=${ZOOMIES_TART_BOOT_TIMEOUT:-300}
+MAX_VMS=${ZOOMIES_TART_MAX_VMS:-2}
+SHARE=runner
+GUEST_SHARE="/Volumes/My Shared Files/$SHARE"
+
+say() { printf 'zoomies-tart-launcher: %s\n' "$*"; }
+
+vm_name() {
+	local base
+	base=$(basename "$1")
+	printf 'zoomies-%s' "${base//[^A-Za-z0-9-]/-}"
+}
+
+vm_exists() { "$TART" get "$1" >/dev/null 2>&1; }
+
+delete_vm() {
+	local name=$1
+	vm_exists "$name" || return 0
+	"$TART" stop --timeout 10 "$name" >/dev/null 2>&1 || true
+	"$TART" delete "$name"
+	say "deleted VM $name"
+}
+
+running_vms() {
+	"$TART" list --source local --format json |
+		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running"))'
+}
+
+cmd_cleanup() {
+	[ $# -eq 1 ] || { say "usage: cleanup <runner dir>" >&2; exit 2; }
+	delete_vm "$(vm_name "$1")"
+}
+
+cmd_run() {
+	[ $# -ge 2 ] || { say "usage: run <runner dir> <listener> <args...>" >&2; exit 2; }
+	local dir=$1 listener=$2
+	shift 2
+	case "$listener" in
+	"$dir"/*) ;;
+	*) say "the listener $listener is not inside $dir" >&2; exit 2 ;;
+	esac
+	local rel=${listener#"$dir"/}
+	local name
+	name=$(vm_name "$dir")
+	local jit=${ACTIONS_RUNNER_INPUT_JITCONFIG:-}
+	unset ACTIONS_RUNNER_INPUT_JITCONFIG
+	[ -n "$jit" ] || { say "no JIT config in ACTIONS_RUNNER_INPUT_JITCONFIG; only ephemeral JIT runners may run in a VM" >&2; exit 2; }
+
+	delete_vm "$name"
+	local running
+	running=$(running_vms)
+	if [ "$running" -ge "$MAX_VMS" ]; then
+		say "$running macOS VMs already run here and the limit is $MAX_VMS; not starting another" >&2
+		exit 75
+	fi
+
+	vm_pid=
+	trap 'trap - EXIT; [ -z "$vm_pid" ] || kill "$vm_pid" 2>/dev/null || true; delete_vm "$name"' EXIT
+	trap 'exit 143' TERM INT HUP
+
+	say "cloning $BASE to $name"
+	"$TART" clone "$BASE" "$name"
+	"$TART" run --no-graphics --no-clipboard --dir="$SHARE:$dir:ro" "$name" >"$dir/vm.log" 2>&1 &
+	vm_pid=$!
+
+	local started=$SECONDS
+	until "$TART" exec "$name" /usr/bin/true >/dev/null 2>&1; do
+		kill -0 "$vm_pid" 2>/dev/null || { say "the VM exited while booting; see $dir/vm.log" >&2; exit 1; }
+		[ $((SECONDS - started)) -lt "$BOOT_TIMEOUT" ] || { say "the guest agent did not answer within ${BOOT_TIMEOUT}s" >&2; exit 1; }
+		sleep 2
+	done
+	say "VM $name is up after $((SECONDS - started))s; starting the runner in it"
+
+	# The guest reads the JIT config from stdin, so it is never on a command line
+	# on either side, and never written to the guest's disk.
+	local status=0
+	# shellcheck disable=SC2016 # expanded by the guest's bash, not here
+	printf '%s\n' "$jit" | "$TART" exec -i "$name" /bin/bash -c '
+		set -euo pipefail
+		IFS= read -r jit
+		src=$1 rel=$2
+		shift 2
+		dst=$HOME/actions-runner
+		/usr/bin/ditto "$src" "$dst"
+		rm -rf "$dst/_work" "$dst/runner.log" "$dst/vm.log"
+		mkdir -p "$dst/_work"
+		cd "$dst"
+		ACTIONS_RUNNER_INPUT_JITCONFIG=$jit exec "$dst/$rel" "$@"
+	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" || status=$?
+	say "the runner in $name exited with $status"
+	exit "$status"
+}
+
+case "${1:-}" in
+run) shift; cmd_run "$@" ;;
+cleanup) shift; cmd_cleanup "$@" ;;
+*) say "usage: $0 run <runner dir> <listener> <args...> | cleanup <runner dir>" >&2; exit 2 ;;
+esac
