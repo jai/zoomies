@@ -328,6 +328,11 @@ type Agent struct {
 	// what bounds how long a slow removal is waited out before it is reported
 	// as stuck; see removalSettle.
 	removing map[string]removal
+	// repeats holds back the same removal message about one runner, which the
+	// controller's redelivered remove tasks and the reconciler can repeat
+	// every few seconds for as long as a removal waits (jai/ci#17 logged one
+	// 2,859 times). See shouldLogRemoval.
+	repeats map[string]repeatLog
 	// backendInfo is the last probe, sent with heartbeats, and probedAt is
 	// when it was taken. It is refreshed as the agent runs: what a host can do
 	// is not a fact of its startup.
@@ -2048,8 +2053,10 @@ func (a *Agent) reportRemoveFailure(ctx context.Context, task Task, kind store.B
 	now := a.now()
 	since, pending := a.removalPending(task.RunnerID, err, now)
 	if pending {
-		a.log.Info("the daemon is still removing this runner's workload; it will be confirmed once the daemon has finished",
-			"runner", task.RunnerID, "handle", handle, "backend", kind, "removing_for", now.Sub(since), "error", err)
+		if ok, held := a.shouldLogRemoval("pending "+task.RunnerID, now); ok {
+			a.log.Info("the daemon is still removing this runner's workload; it will be confirmed once the daemon has finished",
+				"runner", task.RunnerID, "handle", handle, "backend", kind, "removing_for", now.Sub(since), "error", err, "repeats_held_back", held)
+		}
 		a.report(ctx, TaskResult{
 			TaskID:         task.ID,
 			Kind:           task.Kind,
@@ -2065,7 +2072,9 @@ func (a *Agent) reportRemoveFailure(ctx context.Context, task Task, kind store.B
 	if !since.IsZero() {
 		err = stuckRemoval(now.Sub(since), err)
 	}
-	a.log.Error("removing runner failed", "runner", task.RunnerID, "handle", handle, "error", err)
+	if ok, held := a.shouldLogRemoval("failed "+task.RunnerID, now); ok {
+		a.log.Error("removing runner failed", "runner", task.RunnerID, "handle", handle, "error", err, "repeats_held_back", held)
+	}
 	which := task.RunnerID
 	if handle != "" {
 		which += " (" + string(handle) + ")"
@@ -2116,6 +2125,41 @@ func (a *Agent) removalPending(runnerID string, err error, now time.Time) (since
 	r.asked = now
 	a.removing[runnerID] = r
 	return r.since, now.Sub(r.since) < removalSettle
+}
+
+// repeatLog is when a removal message about one runner was last logged, and
+// how many since were held back.
+type repeatLog struct {
+	last time.Time
+	held int
+}
+
+// repeatLogEvery is how often the same runner's removal message is logged
+// while its removal keeps failing or waiting.
+const repeatLogEvery = 10 * time.Minute
+
+// shouldLogRemoval reports whether a removal message about key is due, and
+// how many were held back since the last one. Only the log is held back: every
+// attempt is still reported to the controller.
+func (a *Agent) shouldLogRemoval(key string, now time.Time) (bool, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.repeats == nil {
+		a.repeats = make(map[string]repeatLog)
+	}
+	r, seen := a.repeats[key]
+	if seen && now.Sub(r.last) < repeatLogEvery {
+		r.held++
+		a.repeats[key] = r
+		return false, 0
+	}
+	for k, v := range a.repeats {
+		if now.Sub(v.last) > 2*time.Hour {
+			delete(a.repeats, k)
+		}
+	}
+	a.repeats[key] = repeatLog{last: now}
+	return true, r.held
 }
 
 // StuckRemoval opens the report of a removal still under way past

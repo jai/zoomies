@@ -68,5 +68,29 @@ keeps concurrent admissions within a reduced limit while higher slots drain.
 The admission-file option is supported on Unix hosts only.
 
 If the listener was already gone before shutdown began, its saved identity
-cannot be verified. Cleanup retains that reservation while its group survives;
-an operator must inspect and end that orphan group.
+cannot be verified, so the leftovers are proven one by one instead
+(`internal/backend/process_reap.go`, jai/ci#17). After a 30 s grace the reaper
+sends TERM, then KILL 5 s later, to each process it can prove is the job's:
+
+- In the dead leader's group: same user, started after the runner, and either
+  started before the leader exited (the group id cannot be reused while the
+  leader lives), or its executable or arguments name a path inside the
+  runner's directory, or its parent is a proven leftover.
+- Outside the group (a setsid daemon such as Gradle's, an app LaunchServices
+  started): same user, no terminal, started after the runner and before the
+  leader exited, and either an orphan of launchd whose executable or arguments
+  name the runner's directory, or a child of a proven leftover. A command a
+  person starts to inspect the directory after the job ended never qualifies.
+
+macOS shows another process's environment to root only, so the environment is
+not evidence. Each signal re-reads the PID's start time and is skipped unless it
+matches to the microsecond (PID reuse); zombies are skipped. A process the reaper cannot prove is
+the job's is never signalled: the slot stays taken, retries back off from 15 s
+to 2 min, and after 10 min `stuck.json` is written in the slot's folder for the
+host's alerting (jai/ci `ci policy` pages once). An agent restart starts the
+10 min again. The slot is released once no
+proven leftover remains and the group is empty, even if the directory's removal
+still fails; that is disk, not capacity. Every removal on macOS runs the same
+scan, so escapees of a job whose group exited cleanly are ended too. The agent
+logs one removal message per runner every 10 min, with a count of those held
+back.

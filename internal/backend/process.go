@@ -118,6 +118,14 @@ type ProcessBackend struct {
 	// mu guards running, which holds the children this agent started so that
 	// exactly one goroutine waits on each of them.
 	mu sync.Mutex
+	// reaps remembers, per runner directory, the reaper's attempts on its
+	// leftovers (process_reap.go).
+	reaps map[string]*reapState
+	// leftoverGrace, leftoverTermWait and stuckAfter bound the reaper.
+	leftoverGrace    time.Duration
+	leftoverTermWait time.Duration
+	stuckAfter       time.Duration
+	reapRetry        time.Duration
 	// running maps a runner's directory to the child there and to a channel
 	// closed once the goroutine reaping it has finished writing. Removal waits
 	// on that: the reaper records the exit code in the very directory the
@@ -159,15 +167,20 @@ func NewProcess(opts ProcessOptions) (*ProcessBackend, error) {
 	}
 
 	return &ProcessBackend{
-		root:            abs,
-		admissionFile:   opts.AdmissionFile,
-		version:         version,
-		sha256:          strings.ToLower(strings.TrimSpace(opts.RunnerSHA256)),
-		allowUnverified: opts.AllowUnverifiedDownload,
-		baseURL:         base,
-		http:            client,
-		log:             log.With("backend", string(store.BackendProcess)),
-		running:         make(map[string]*child),
+		root:             abs,
+		admissionFile:    opts.AdmissionFile,
+		version:          version,
+		sha256:           strings.ToLower(strings.TrimSpace(opts.RunnerSHA256)),
+		allowUnverified:  opts.AllowUnverifiedDownload,
+		baseURL:          base,
+		http:             client,
+		log:              log.With("backend", string(store.BackendProcess)),
+		running:          make(map[string]*child),
+		reaps:            make(map[string]*reapState),
+		leftoverGrace:    defaultLeftoverGrace,
+		leftoverTermWait: defaultLeftoverTermWait,
+		stuckAfter:       defaultStuckAfter,
+		reapRetry:        defaultReapRetry,
 	}, nil
 }
 
@@ -674,7 +687,9 @@ func (b *ProcessBackend) Stop(ctx context.Context, h Handle, timeout time.Durati
 	}
 	if !processAlive(pid) {
 		if runtime.GOOS == "darwin" && runnerGroupAlive(pid) {
-			return fmt.Errorf("backend: runner leader exited but its process group remains; retaining directory and slot")
+			// The listener is gone, so its saved identity cannot be checked;
+			// the reaper proves each leftover is the job's before signalling it.
+			return b.reapLeftovers(ctx, dir, pid)
 		}
 		return nil
 	}
@@ -790,6 +805,16 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 			return fmt.Errorf("refusing to remove a runner whose process could not be stopped: %w", err)
 		}
 	}
+	// The group is gone, but a daemon that left it (setsid) or an app that
+	// LaunchServices started can still be running the job's code in this
+	// directory, writing into it and holding the host's resources.
+	reaped := false
+	if pid := readPID(dir); pid > 0 && reapSupported {
+		if err := b.reapLeftovers(ctx, dir, pid); err != nil {
+			return fmt.Errorf("refusing to remove a runner whose leftover processes remain: %w", err)
+		}
+		reaped = true
+	}
 	// The process being gone is not the end of the writing. The goroutine
 	// reaping it records the exit code in this very directory, and it gets
 	// there a moment after the process it was waiting on disappears -- which
@@ -814,6 +839,12 @@ func (b *ProcessBackend) wipe(ctx context.Context, dir string) error {
 	}
 
 	if err := removeAllRetry(ctx, dir, removeGrace, os.RemoveAll); err != nil {
+		if reaped {
+			// The reaper above proved nothing of the job is still running, so
+			// what is left is disk, not capacity: the next job may start while
+			// the directory's removal is retried.
+			lease.release()
+		}
 		return fmt.Errorf("backend: removing the runner directory %s: %w", dir, err)
 	}
 	lease.release()

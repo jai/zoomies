@@ -146,6 +146,11 @@ func readProcessLease(dir string) *processLease {
 	if json.Unmarshal(data, &l) != nil || l.Runner != dir {
 		return nil
 	}
+	// A released slot can be taken by the next runner while this directory's
+	// removal is retried; the record left here then names somebody else's slot.
+	if owner, err := os.ReadFile(filepath.Join(l.Path, "runner")); err != nil || string(owner) != dir {
+		return nil
+	}
 	return &l
 }
 

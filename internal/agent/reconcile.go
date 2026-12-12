@@ -383,15 +383,19 @@ func (a *Agent) cleanUp(ctx context.Context, b backend.Backend, r tracked, w bac
 		// it has had removalSettle to finish; the next pass asks again.
 		since, pending := a.removalPending(r.runnerID, err, now)
 		if pending {
-			a.log.Info("the daemon is still removing a finished runner's workload; checking again on the next pass",
-				"runner", r.runnerID, "handle", w.Handle, "backend", r.kind, "removing_for", now.Sub(since), "error", err)
+			if ok, held := a.shouldLogRemoval("pending "+r.runnerID, now); ok {
+				a.log.Info("the daemon is still removing a finished runner's workload; checking again on the next pass",
+					"runner", r.runnerID, "handle", w.Handle, "backend", r.kind, "removing_for", now.Sub(since), "error", err, "repeats_held_back", held)
+			}
 			return RunnerReport{}, false
 		}
 		if !since.IsZero() {
 			err = stuckRemoval(now.Sub(since), err)
 		}
-		a.log.Warn("could not remove a finished runner's workload; it is still taking up disk on this host and will be retried",
-			"runner", r.runnerID, "handle", w.Handle, "backend", r.kind, "error", err)
+		if ok, held := a.shouldLogRemoval("failed "+r.runnerID, now); ok {
+			a.log.Warn("could not remove a finished runner's workload; it is still taking up disk on this host and will be retried",
+				"runner", r.runnerID, "handle", w.Handle, "backend", r.kind, "error", err, "repeats_held_back", held)
+		}
 		return RunnerReport{RunnerID: r.runnerID, State: r.state, CleanupError: err.Error(), ObservedAt: now}, true
 	}
 	a.removalPending(r.runnerID, nil, now)
