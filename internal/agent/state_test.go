@@ -174,3 +174,33 @@ func TestSaveWritesThroughASymlinkedStateFile(t *testing.T) {
 		t.Fatalf("loaded %+v, want %+v", got, want)
 	}
 }
+
+// A token linked into a folder others can write to could be swapped for a file
+// of theirs, so Save refuses it.
+func TestSaveRefusesALinkIntoAFolderOthersCanWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no group or other write bits to check")
+	}
+	work, shared := t.TempDir(), t.TempDir()
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(shared, "zoomies-agent.json")
+	if err := os.WriteFile(real, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := StatePath(work)
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	err := Save(link, Credentials{HostID: "host_1", AgentToken: "token"})
+	if err == nil || !strings.Contains(err.Error(), "other users can write to") {
+		t.Fatalf("Save = %v, want a refusal of the shared folder", err)
+	}
+	if raw, _ := os.ReadFile(real); len(raw) != 0 {
+		t.Fatal("the token was written into the shared folder")
+	}
+}

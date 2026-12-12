@@ -41,6 +41,10 @@ TART=${ZOOMIES_TART_BIN:-tart}
 BASE=${ZOOMIES_TART_BASE:-zoomies-mac-desktop-base}
 BOOT_TIMEOUT=${ZOOMIES_TART_BOOT_TIMEOUT:-300}
 MAX_VMS=${ZOOMIES_TART_MAX_VMS:-2}
+# The macOS licence (SLA 2B(iii)) allows two extra macOS instances per Mac. A
+# setting can lower the limit, never raise it.
+LICENCE_VMS=2
+LOCK="${TART_HOME:-$HOME/.tart}/zoomies-launcher.lock"
 SHARE=runner
 GUEST_SHARE="/Volumes/My Shared Files/$SHARE"
 
@@ -62,10 +66,25 @@ delete_vm() {
 	say "deleted VM $name"
 }
 
+# Counts the macOS VMs that run here, and this launcher's clones that do not run
+# yet, so two launchers starting at once cannot both see room for one more.
 running_vms() {
 	"$TART" list --source local --format json |
-		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running"))'
+		/usr/bin/python3 -I -c 'import json,sys; print(sum(1 for v in json.load(sys.stdin) if v.get("Running") or v.get("State") == "running" or v.get("Name", "").startswith("zoomies-zoomies-")))'
 }
+
+# take_lock serialises count-and-clone across launchers. shlock removes a lock
+# whose holder is dead.
+take_lock() {
+	local waited=0
+	until /usr/bin/shlock -f "$LOCK" -p $$; do
+		[ "$waited" -lt 120 ] || { say "could not take $LOCK in 120s" >&2; exit 75; }
+		sleep 1
+		waited=$((waited + 1))
+	done
+	locked=1
+}
+drop_lock() { [ -z "${locked:-}" ] || { rm -f "$LOCK"; locked=; }; }
 
 cmd_cleanup() {
 	[ $# -eq 1 ] || { say "usage: cleanup <runner dir>" >&2; exit 2; }
@@ -99,6 +118,18 @@ cmd_run() {
 		fi
 	fi
 
+	case "$MAX_VMS" in '' | *[!0-9]*) say "ZOOMIES_TART_MAX_VMS must be a number" >&2; exit 2 ;; esac
+	if [ "$MAX_VMS" -gt "$LICENCE_VMS" ]; then
+		say "ZOOMIES_TART_MAX_VMS is $MAX_VMS, but the macOS licence allows $LICENCE_VMS VMs per Mac" >&2
+		exit 2
+	fi
+
+	vm_pid=
+	locked=
+	trap 'trap - EXIT; drop_lock; [ -z "$vm_pid" ] || kill "$vm_pid" 2>/dev/null || true; delete_vm "$name"' EXIT
+	trap 'exit 143' TERM INT HUP
+
+	take_lock
 	delete_vm "$name"
 	local running
 	running=$(running_vms)
@@ -106,13 +137,9 @@ cmd_run() {
 		say "$running macOS VMs already run here and the limit is $MAX_VMS; not starting another" >&2
 		exit 75
 	fi
-
-	vm_pid=
-	trap 'trap - EXIT; [ -z "$vm_pid" ] || kill "$vm_pid" 2>/dev/null || true; delete_vm "$name"' EXIT
-	trap 'exit 143' TERM INT HUP
-
 	say "cloning $BASE to $name"
 	"$TART" clone "$BASE" "$name"
+	drop_lock
 	"$TART" run --no-graphics --no-clipboard --dir="$SHARE:$dir:ro" "$name" >"$dir/vm.log" 2>&1 &
 	vm_pid=$!
 
@@ -153,7 +180,10 @@ cmd_run() {
 		fi
 		cd "$dst"
 		ACTIONS_RUNNER_INPUT_JITCONFIG=$jit exec "$dst/$rel" "$@"
-	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" &
+	' zoomies-guest "$GUEST_SHARE" "$rel" "$@" > >(grep --line-buffered -v '^::add-mask::') &
+	# The guest's output becomes this host's runner.log. A mask command carries the
+	# value it masks, so it is dropped here; the job log GitHub keeps gets it from
+	# the runner in the guest, not from this stream.
 	# In the background, because bash runs a TERM trap only once the foreground
 	# command returns: a stop signalled to this script alone would otherwise wait
 	# for the job to end. wait returns at once on a signal, and the EXIT trap

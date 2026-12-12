@@ -13,7 +13,7 @@ cat > $R/bin/Runner.Listener <<'L'
 echo "listener args: $*"
 echo "jit=${ACTIONS_RUNNER_INPUT_JITCONFIG:-missing}"
 echo "cwd=$PWD"
-"$ACTIONS_RUNNER_HOOK_JOB_STARTED"
+"$ACTIONS_RUNNER_HOOK_JOB_STARTED" | tee "$STUB_ROOT/hook.out"
 [ "${1:-}" = run ] && exit 3
 L
 chmod +x $R/bin/Runner.Listener
@@ -23,7 +23,8 @@ echo "$out" | sed 's/^/    | /'
 check "exit code passes through (3)" '[ $code = 3 ]'
 check "JIT reached the guest listener" 'grep -q "jit=JITVALUE" <<<"$out"'
 check "listener ran from the guest copy" 'grep -q "cwd=$T/vms/zoomies-zoomies-agent-pager-mac-desktop-borg-cube-04-tart-ab12/home/actions-runner" <<<"$out"'
-check "guest env value masked" 'grep -q "::add-mask::secret-abc123" <<<"$out"'
+check "the hook masks the guest env value in the job" 'grep -q "::add-mask::secret-abc123" $T/hook.out'
+check "the mask line stays out of the host runner log" '! grep -q secret-abc123 <<<"$out"'
 check "JIT never on a tart command line" '! grep -q JITVALUE $T/calls.log'
 check "guest secret never on a tart command line" '! grep -q secret-abc123 $T/calls.log'
 check "VM deleted after the job" '[ ! -d $T/vms/zoomies-zoomies-agent-pager-mac-desktop-borg-cube-04-tart-ab12 ]'
@@ -36,6 +37,11 @@ mkdir -p $T/vms/a $T/vms/b
 env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run >/dev/null 2>&1; code=$?
 check "third VM refused (75)" '[ $code = 75 ]'
 rm -rf $T/vms/a $T/vms/b
+# a limit above the licence's two is refused
+sed 's/^ZOOMIES_TART_MAX_VMS=2$/ZOOMIES_TART_MAX_VMS=3/' $T/conf > $T/conf3
+env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf3 ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run >/dev/null 2>&1; code=$?
+check "a limit above two refused (2)" '[ $code = 2 ]'
+check "the lock is released after a refusal" '[ ! -e $T/zoomies-launcher.lock ]'
 # loose guest env perms
 chmod 644 $T/guest.env
 env -i STUB_ROOT=$T PATH=/usr/bin:/bin HOME=$R ZOOMIES_TART_CONFIG=$T/conf ACTIONS_RUNNER_INPUT_JITCONFIG=J "$L" run "$R" "$R/bin/Runner.Listener" run >/dev/null 2>&1; code=$?
