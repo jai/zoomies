@@ -754,7 +754,7 @@ type Agent struct {
 	// happens to offer. A native agent sharing its machine with another
 	// agent's container daemon needs it: every registered backend is
 	// reconciled, and a container on that daemon that this agent did not
-	// create is removed as an orphan -- which is the other agent's runner.
+	// create is removed as an orphan, and that orphan is the other agent's runner.
 	BackendOnly bool `yaml:"backend_only"`
 	// DockerHost is a docker/podman socket URL. Empty means autodetect, which
 	// prefers a rootless socket over the root one.
