@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -180,29 +181,48 @@ func TestReapKilledLeaderStuckDescendantsAndTheNextJobStarts(t *testing.T) {
 	removeUntilDone(t, b, h2, 30*time.Second)
 }
 
-const setsidEscapee = `#!/bin/sh
+// setsidEscapee is a listener that starts a daemon which leaves the runner's
+// group with setsid and ignores TERM. The daemon is a copy of this test binary
+// in the runner's directory, as a tool the job built or downloaded would be:
+// Apple's own binaries, such as /bin/bash, do not run from another path.
+func setsidEscapee(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `#!/bin/sh
 export RUNNER_TEMP="$PWD/_work/_temp"
 mkdir -p "$RUNNER_TEMP"
-cat > "$RUNNER_TEMP/daemon.sh" <<'EOF'
-trap '' TERM
-echo $$ > "$RUNNER_TEMP/../../escapee"
-while :; do sleep 0.2; done
-EOF
-# The daemon's executable lives in the runner's directory, as a built app's or
-# a tool the job downloaded would; an interpreter outside it would prove nothing.
-cp /bin/bash "$RUNNER_TEMP/daemon"
-/usr/bin/perl -e 'use POSIX qw(setsid); setsid() or die "setsid"; exec @ARGV' "$RUNNER_TEMP/daemon" "$RUNNER_TEMP/daemon.sh" > /dev/null 2>&1 &
-while [ ! -s "$RUNNER_TEMP/../../escapee" ]; do sleep 0.05; done
+cp '` + self + `' "$RUNNER_TEMP/daemon"
+ZOOMIES_REAP_HELPER=daemon ZOOMIES_REAP_PIDFILE="$PWD/escapee" /usr/bin/perl -e 'use POSIX qw(setsid); setsid() or die "setsid"; exec @ARGV' "$RUNNER_TEMP/daemon" -test.run='^TestReapHelperDaemon$' > /dev/null 2>&1 &
+while [ ! -s "$PWD/escapee" ]; do sleep 0.05; done
 echo ready
 exit 0
 `
+}
+
+// TestReapHelperDaemon is the escapee's body when the test binary runs as it;
+// otherwise it does nothing.
+func TestReapHelperDaemon(t *testing.T) {
+	if os.Getenv("ZOOMIES_REAP_HELPER") != "daemon" {
+		t.Skip("only runs as the escapee in TestReapEscapeeThatLeftTheGroup")
+	}
+	signal.Ignore(syscall.SIGTERM)
+	if err := os.WriteFile(os.Getenv("ZOOMIES_REAP_PIDFILE"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
+		os.Exit(3)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
 
 // A daemon that left the runner's group with setsid (Gradle's daemon, Trips
 // 12 Dec) kept writing into the runner's directory. It is found because its
 // executable is in the runner's directory, and ended; the group check alone
 // never saw it.
 func TestReapEscapeeThatLeftTheGroup(t *testing.T) {
-	b, _, slots := reapBackend(t, setsidEscapee)
+	b, _, slots := reapBackend(t, setsidEscapee(t))
 	h, err := b.Create(context.Background(), processSpec())
 	if err != nil {
 		t.Fatal(err)

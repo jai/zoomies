@@ -110,14 +110,17 @@ func TestScanLeftoversFollowsChildrenOfProvenLeftovers(t *testing.T) {
 		{PID: 61, PPID: 1, PGID: 50, UID: 501, Start: at},     // step shell, names the dir
 		{PID: 62, PPID: 61, PGID: 50, UID: 501, Start: at},    // its sleep
 		{PID: 63, PPID: 62, PGID: 50, UID: 501, Start: at},    // grandchild
-		{PID: 71, PPID: 1, PGID: 71, UID: 501, Start: at},     // setsid daemon, names the dir
+		{PID: 71, PPID: 1, PGID: 71, UID: 501, Start: at},     // setsid daemon run from the dir
 		{PID: 72, PPID: 71, PGID: 71, UID: 501, Start: at},    // its worker
 		{PID: 81, PPID: 900, PGID: 50, UID: 501, Start: late}, // joined the group after the leader exited, names nothing
 		{PID: 91, PPID: 900, PGID: 91, UID: 501, Start: at},   // unrelated
 	}
 	ev := func(pid int) (procEvidence, error) {
-		if pid == 61 || pid == 71 {
+		switch pid {
+		case 61:
 			return procEvidence{Exe: "/bin/sh", Argv: []string{"sh", dir + "/_work/_temp/s.sh"}}, nil
+		case 71:
+			return procEvidence{Exe: dir + "/_work/_temp/daemon", Argv: []string{"daemon"}}, nil
 		}
 		return procEvidence{Exe: "/bin/sleep", Argv: []string{"sleep", "9"}}, nil
 	}
