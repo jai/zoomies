@@ -39,6 +39,21 @@ func TestClassifyProvesOwnershipBeforeAnySignal(t *testing.T) {
 	foreignAgent := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/gradle-daemon-main.jar", "-javaagent:/Users/jai/agent.jar=opts", gd}}
 	notJava := procEvidence{Exe: "/usr/bin/rsync", Argv: []string{"rsync", "-cp", dir + "/a.jar", "/backup"}}
 
+	// /var is a symlink to /private/var on macOS, and a process's paths may
+	// name the resolved form.
+	t.Run("an app built in the runner's directory, named through its resolved path", func(t *testing.T) {
+		linked := reapScope{Dir: "/var/folders/x/runners/r1", RealDir: "/private/var/folders/x/runners/r1", Leader: 99583,
+			RunnerStart: start, LeaderExit: exited, UID: 501, Self: 4242}
+		resolved := procEvidence{Exe: "/private/var/folders/x/runners/r1/_work/_temp/daemon"}
+		p := procInfo{PID: 41, PPID: 1, PGID: 41, UID: 501, Start: after}
+		if got, why := classify(linked, p, false, func(int) (procEvidence, error) { return resolved, nil }); got != ours {
+			t.Fatalf("verdict %d (%s), want ours", got, why)
+		}
+		other := procEvidence{Exe: "/private/var/folders/x/runners/r10/daemon"}
+		if got, _ := classify(linked, p, false, func(int) (procEvidence, error) { return other, nil }); got != notOurs {
+			t.Fatalf("a sibling runner's resolved path was taken for this runner's: %d", got)
+		}
+	})
 	cases := []struct {
 		name   string
 		p      procInfo

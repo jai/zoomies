@@ -104,6 +104,17 @@ type reapScope struct {
 	LeaderExit time.Time
 	UID        uint32
 	Self       int
+	// RealDir is Dir with symlinks resolved (/var is /private/var on macOS),
+	// since a process's paths may name either form. Empty when they match.
+	RealDir string
+}
+
+// dirs are the forms of the runner's directory a process's paths may use.
+func (s reapScope) dirs() []string {
+	if s.RealDir == "" || s.RealDir == s.Dir {
+		return []string{s.Dir}
+	}
+	return []string{s.Dir, s.RealDir}
 }
 
 // leftover is one process the reaper found, for logs and the alert record.
@@ -169,8 +180,10 @@ func classify(s reapScope, p procInfo, parentOurs bool, evidence func(pid int) (
 	if inGroup {
 		// Only the job's own processes can be in its group, so a path into the
 		// runner's directory anywhere in the arguments is enough here.
-		if why := pathEvidence(s.Dir, ev); why != "" {
-			return ours, "in the runner's group; " + why
+		for _, dir := range s.dirs() {
+			if why := pathEvidence(dir, ev); why != "" {
+				return ours, "in the runner's group; " + why
+			}
 		}
 		return ambiguous, "in the runner's group but names no path in the runner's directory"
 	}
@@ -178,8 +191,10 @@ func classify(s reapScope, p procInfo, parentOurs bool, evidence func(pid int) (
 	// a detached tail -f of the runner's log during the job, so an argument
 	// naming the directory proves nothing. Only code that lives in the
 	// runner's directory does.
-	if why := escapeeEvidence(s.Dir, ev); why != "" {
-		return ours, "orphaned outside the runner's group; " + why
+	for _, dir := range s.dirs() {
+		if why := escapeeEvidence(dir, ev); why != "" {
+			return ours, "orphaned outside the runner's group; " + why
+		}
 	}
 	return notOurs, ""
 }
@@ -424,7 +439,11 @@ func (b *ProcessBackend) reapLeftovers(ctx context.Context, dir string, leader i
 	if processAlive(leader) {
 		group = -1
 	}
-	scope := reapScope{Dir: filepath.Clean(dir), Leader: group, RunnerStart: meta.StartedAt, LeaderExit: since,
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		realDir = ""
+	}
+	scope := reapScope{Dir: filepath.Clean(dir), RealDir: realDir, Leader: group, RunnerStart: meta.StartedAt, LeaderExit: since,
 		UID: uint32(os.Getuid()), Self: os.Getpid()}
 	procs, err := listProcs()
 	if err != nil {
