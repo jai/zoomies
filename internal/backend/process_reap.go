@@ -186,8 +186,9 @@ func classify(s reapScope, p procInfo, parentOurs bool, evidence func(pid int) (
 
 // escapeeEvidence names why a process outside the runner's group runs the
 // runner's own code, or returns "": its executable is in the runner's
-// directory (an app built by the job), or it is a JVM whose whole class path
-// is (Gradle's or Kotlin's daemon, with GRADLE_USER_HOME in the job folder).
+// directory (an app built by the job), or it is the JVM of Gradle's or
+// Kotlin's daemon whose whole class path is in it (GRADLE_USER_HOME in the job
+// folder).
 func escapeeEvidence(dir string, ev procEvidence) string {
 	if inside(dir, ev.Exe) {
 		return "its executable is in the runner's directory"
@@ -195,8 +196,8 @@ func escapeeEvidence(dir string, ev procEvidence) string {
 	if filepath.Base(ev.Exe) != "java" {
 		return ""
 	}
-	cp := javaClassPath(ev.Argv)
-	if len(cp) == 0 {
+	cp, main := javaClassPath(ev.Argv)
+	if len(cp) == 0 || !buildDaemonMains[main] {
 		return ""
 	}
 	for _, entry := range cp {
@@ -204,51 +205,77 @@ func escapeeEvidence(dir string, ev procEvidence) string {
 			return ""
 		}
 	}
-	return "a JVM whose class path is in the runner's directory"
+	return "a build daemon whose class path is in the runner's directory"
+}
+
+// buildDaemonMains are the main classes of the build daemons that leave a
+// job's process group. Any other JVM could run code from elsewhere, such as the
+// JDK's own modules, with a class path that happens to point into the runner.
+var buildDaemonMains = map[string]bool{
+	"org.gradle.launcher.daemon.bootstrap.GradleDaemon":          true,
+	"org.jetbrains.kotlin.daemon.KotlinCompileDaemon":            true,
+	"worker.org.gradle.process.internal.worker.GradleWorkerMain": true,
 }
 
 // javaValueFlags are java launcher options whose value is the next argument.
 var javaValueFlags = map[string]bool{
-	"-cp": true, "-classpath": true, "--class-path": true, "-jar": true, "-p": true, "--module-path": true,
-	"--add-modules": true, "--add-opens": true, "--add-exports": true, "--add-reads": true,
+	"-cp": true, "-classpath": true, "--class-path": true, "--add-modules": true, "--add-opens": true,
+	"--add-exports": true, "--add-reads": true, "--enable-native-access": true,
 }
 
-// javaClassPath returns the class path a java command line runs from, read
-// only among the launcher's own options, before the main class. A command line
-// that sets it more than once (two class paths, or a class path and -jar, where
-// java uses one and ignores the other) proves nothing, so it returns nil.
-func javaClassPath(argv []string) []string {
+// javaNotClassPathMode are java options that run something other than a main
+// class from the class path: a jar's manifest, a module, a source file.
+var javaNotClassPathMode = map[string]bool{
+	"-jar": true, "-m": true, "--module": true, "-p": true, "--module-path": true,
+	"--upgrade-module-path": true, "--source": true,
+}
+
+// javaClassPath reads a java command line in class-path mode: the class path,
+// with any -javaagent jars, and the main class. It returns nothing for any
+// other mode, for an option it cannot place, or when the class path is set
+// more than once, since java then uses one and ignores the other.
+func javaClassPath(argv []string) ([]string, string) {
 	var found [][]string
+	var agents []string
 	for i := 1; i < len(argv); i++ {
 		a := argv[i]
-		if v, ok := strings.CutPrefix(a, "--class-path="); ok {
-			found = append(found, filepath.SplitList(v))
-			continue
+		name, value, hasValue := strings.Cut(a, "=")
+		if javaNotClassPathMode[name] || strings.HasPrefix(a, "--module=") {
+			return nil, ""
 		}
 		if !strings.HasPrefix(a, "-") {
-			break
+			if len(found) != 1 || strings.HasSuffix(a, ".java") {
+				return nil, ""
+			}
+			return append(found[0], agents...), a
+		}
+		if agent, ok := strings.CutPrefix(a, "-javaagent:"); ok {
+			// An agent runs code too, so it must come from the same place.
+			jar, _, _ := strings.Cut(agent, "=")
+			agents = append(agents, jar)
+			continue
+		}
+		if name == "--class-path" && hasValue {
+			found = append(found, filepath.SplitList(value))
+			continue
 		}
 		if !javaValueFlags[a] {
+			if strings.HasPrefix(a, "--") && !hasValue {
+				// An unknown long option may take the next argument as its
+				// value, so the main class cannot be placed.
+				return nil, ""
+			}
 			continue
 		}
 		if i+1 >= len(argv) {
-			return nil
+			return nil, ""
 		}
-		switch a {
-		case "-cp", "-classpath", "--class-path":
+		if a == "-cp" || a == "-classpath" || a == "--class-path" {
 			found = append(found, filepath.SplitList(argv[i+1]))
-		case "-jar":
-			// Everything after the jar is the program's own arguments.
-			found = append(found, []string{argv[i+1]})
-			i = len(argv)
-			continue
 		}
 		i++
 	}
-	if len(found) != 1 {
-		return nil
-	}
-	return found[0]
+	return nil, ""
 }
 
 // pathEvidence names why ev points into dir, or returns "".

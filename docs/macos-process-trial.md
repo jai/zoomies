@@ -80,8 +80,9 @@ sends TERM, then KILL 5 s later, to each process it can prove is the job's:
   started): same user, no terminal, started after the runner and before the
   leader exited, and either a child of a proven leftover, or an orphan of
   launchd that runs the runner's own code: its executable is inside the
-  runner's directory, or it is a JVM whose one class path (or `-jar`) is
-  entirely inside it. Arguments that merely name the directory prove nothing
+  runner's directory, or it is a Gradle or Kotlin build daemon (its main
+  class is one of theirs, in class-path mode, no module or source launch)
+  whose single class path and any `-javaagent` jars are entirely inside it. Arguments that merely name the directory prove nothing
   here: a detached `tail -f <dir>/runner.log` someone started during the job
   is left alone, and so is an interpreter running a script from the directory.
 

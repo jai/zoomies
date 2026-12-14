@@ -15,20 +15,28 @@ func TestClassifyProvesOwnershipBeforeAnySignal(t *testing.T) {
 	later := exited.Add(time.Minute)
 	s := reapScope{Dir: dir, Leader: 99583, RunnerStart: start, LeaderExit: exited, UID: 501, Self: 4242}
 	step := procEvidence{Exe: "/opt/homebrew/bin/bash", Argv: []string{"bash", "-e", dir + "/_work/_temp/a1.sh"}}
-	gradle := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/gradle/wrapper/dists/gradle-8.14/lib/gradle-launcher.jar", "GradleDaemon"}}
+	gradle := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--add-opens=java.base/java.util=ALL-UNNAMED", "-Xmx512m", "-cp", dir + "/gradle/wrapper/dists/gradle-8.14/lib/gradle-daemon-main-8.14.jar", "-javaagent:" + dir + "/gradle/wrapper/dists/gradle-8.14/lib/agents/gradle-instrumentation-agent-8.14.jar", "-Dorg.gradle.appname=gradlew", "org.gradle.launcher.daemon.bootstrap.GradleDaemon", "8.14"}}
 	app := procEvidence{Exe: dir + "/_work/_temp/pager-ui/derived/Build/Products/Debug/Agent Pager.app/Contents/MacOS/Agent Pager"}
 	tail := procEvidence{Exe: "/usr/bin/tail", Argv: []string{"tail", "-f", dir + "/runner.log"}}
 	sibling := procEvidence{Exe: "/bin/sleep", Argv: []string{"sh", dir + "-other/_work/_temp/x.sh"}}
 	plain := procEvidence{Exe: "/bin/sleep", Argv: []string{"sleep", "60"}}
 	script := procEvidence{Exe: "/bin/bash", Argv: []string{"bash", dir + "/_work/_temp/daemon.sh"}}
-	kotlin := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-Xmx2g", "-cp", dir + "/_work/gradle/caches/k/kotlin-compiler.jar" + ":" + dir + "/_work/gradle/caches/k/kotlin-daemon.jar", "KotlinCompileDaemon"}}
+	kotlin := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-Xmx2g", "-cp", dir + "/_work/gradle/caches/k/kotlin-compiler.jar" + ":" + dir + "/_work/gradle/caches/k/kotlin-daemon.jar", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon", "--daemon-runFilesPath", "/tmp/k"}}
 	jar := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-jar", dir + "/_work/tools/server.jar"}}
-	foreignJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", "/Applications/IDE.app/lib/app.jar", "Main", "-cp", dir + "/x.jar"}}
-	mixedJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/a.jar:/Users/jai/lib/b.jar", "Main"}}
+	foreignJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", "/Applications/IDE.app/lib/app.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon", "-cp", dir + "/x.jar"}}
+	mixedJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/a.jar:/Users/jai/lib/b.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"}}
 	cpThenJar := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/app.jar", "-jar", "/Users/jai/unrelated.jar"}}
-	twoCPs := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/app.jar", "-classpath", "/Users/jai/lib/other.jar", "Main"}}
-	cpAndLongForm := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--class-path=" + dir + "/app.jar", "-cp", "/Users/jai/lib/other.jar", "Main"}}
+	twoCPs := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/app.jar", "-classpath", "/Users/jai/lib/other.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"}}
+	cpAndLongForm := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--class-path=" + dir + "/app.jar", "-cp", "/Users/jai/lib/other.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"}}
 	jarThenCPArg := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-jar", dir + "/_work/tools/server.jar", "-cp", "/Users/jai/x.jar"}}
+	gd := "org.gradle.launcher.daemon.bootstrap.GradleDaemon"
+	module := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/lib.jar", "--module-path", "/outside", "-m", "other/Main"}}
+	moduleEq := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/lib.jar", "--module=other/Main"}}
+	source := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/lib.jar", "/Users/jai/Tool.java"}}
+	sourceFlag := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--source", "21", "-cp", dir + "/lib.jar", gd}}
+	jdkMain := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/lib.jar", "jdk.internal.jshell.tool.JShellToolProvider"}}
+	unknownLong := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/lib.jar", "--some-new-option", "other.Main", gd}}
+	foreignAgent := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/gradle-daemon-main.jar", "-javaagent:/Users/jai/agent.jar=opts", gd}}
 	notJava := procEvidence{Exe: "/usr/bin/rsync", Argv: []string{"rsync", "-cp", dir + "/a.jar", "/backup"}}
 
 	cases := []struct {
@@ -56,13 +64,20 @@ func TestClassifyProvesOwnershipBeforeAnySignal(t *testing.T) {
 		{"a detached tail -f of the runner's log started during the job (review of 24f42ccc)", procInfo{PID: 23, PPID: 1, PGID: 23, UID: 501, Start: after}, false, tail, nil, notOurs},
 		{"a detached shell script in the runner's directory: its interpreter is not the runner's", procInfo{PID: 24, PPID: 1, PGID: 24, UID: 501, Start: after}, false, script, nil, notOurs},
 		{"Kotlin daemon orphaned outside the group", procInfo{PID: 25, PPID: 1, PGID: 25, UID: 501, Start: after}, false, kotlin, nil, ours},
-		{"a JVM running a jar in the runner's directory", procInfo{PID: 26, PPID: 1, PGID: 26, UID: 501, Start: after}, false, jar, nil, ours},
+		{"a JVM running a jar, even one in the runner's directory", procInfo{PID: 26, PPID: 1, PGID: 26, UID: 501, Start: after}, false, jar, nil, notOurs},
 		{"a JVM whose main class gets the directory as a program argument", procInfo{PID: 27, PPID: 1, PGID: 27, UID: 501, Start: after}, false, foreignJava, nil, notOurs},
 		{"a JVM with part of its class path outside the directory", procInfo{PID: 28, PPID: 1, PGID: 28, UID: 501, Start: after}, false, mixedJava, nil, notOurs},
 		{"a JVM with a class path in the directory overridden by -jar elsewhere", procInfo{PID: 30, PPID: 1, PGID: 30, UID: 501, Start: after}, false, cpThenJar, nil, notOurs},
 		{"a JVM given two class paths, one outside the directory", procInfo{PID: 31, PPID: 1, PGID: 31, UID: 501, Start: after}, false, twoCPs, nil, notOurs},
 		{"a JVM given --class-path= and -cp", procInfo{PID: 32, PPID: 1, PGID: 32, UID: 501, Start: after}, false, cpAndLongForm, nil, notOurs},
-		{"a JVM running a jar in the directory; a later -cp is the program's argument", procInfo{PID: 33, PPID: 1, PGID: 33, UID: 501, Start: after}, false, jarThenCPArg, nil, ours},
+		{"a JVM running a jar in the directory with a later -cp", procInfo{PID: 33, PPID: 1, PGID: 33, UID: 501, Start: after}, false, jarThenCPArg, nil, notOurs},
+		{"a JVM running a module from outside with a class path in the directory", procInfo{PID: 34, PPID: 1, PGID: 34, UID: 501, Start: after}, false, module, nil, notOurs},
+		{"a JVM running --module= with a class path in the directory", procInfo{PID: 35, PPID: 1, PGID: 35, UID: 501, Start: after}, false, moduleEq, nil, notOurs},
+		{"a JVM launching a source file from outside", procInfo{PID: 36, PPID: 1, PGID: 36, UID: 501, Start: after}, false, source, nil, notOurs},
+		{"a JVM in --source mode", procInfo{PID: 37, PPID: 1, PGID: 37, UID: 501, Start: after}, false, sourceFlag, nil, notOurs},
+		{"a JVM running a JDK main class with a class path in the directory", procInfo{PID: 38, PPID: 1, PGID: 38, UID: 501, Start: after}, false, jdkMain, nil, notOurs},
+		{"a Gradle daemon JVM with a -javaagent from outside the directory", procInfo{PID: 40, PPID: 1, PGID: 40, UID: 501, Start: after}, false, foreignAgent, nil, notOurs},
+		{"a JVM with an unknown long option before the main class", procInfo{PID: 39, PPID: 1, PGID: 39, UID: 501, Start: after}, false, unknownLong, nil, notOurs},
 		{"a non-JVM with a -cp argument into the directory", procInfo{PID: 29, PPID: 1, PGID: 29, UID: 501, Start: after}, false, notJava, nil, notOurs},
 		{"Gradle daemon while its client still lives", procInfo{PID: 20, PPID: 900, PGID: 20, UID: 501, Start: after}, false, gradle, nil, notOurs},
 		{"an orphan with a terminal", procInfo{PID: 14, PPID: 1, PGID: 14, UID: 501, Start: after, TTY: true}, false, gradle, nil, notOurs},
