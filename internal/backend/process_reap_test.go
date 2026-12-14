@@ -20,6 +20,16 @@ func TestClassifyProvesOwnershipBeforeAnySignal(t *testing.T) {
 	tail := procEvidence{Exe: "/usr/bin/tail", Argv: []string{"tail", "-f", dir + "/runner.log"}}
 	sibling := procEvidence{Exe: "/bin/sleep", Argv: []string{"sh", dir + "-other/_work/_temp/x.sh"}}
 	plain := procEvidence{Exe: "/bin/sleep", Argv: []string{"sleep", "60"}}
+	script := procEvidence{Exe: "/bin/bash", Argv: []string{"bash", dir + "/_work/_temp/daemon.sh"}}
+	kotlin := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-Xmx2g", "-cp", dir + "/_work/gradle/caches/k/kotlin-compiler.jar" + ":" + dir + "/_work/gradle/caches/k/kotlin-daemon.jar", "KotlinCompileDaemon"}}
+	jar := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-jar", dir + "/_work/tools/server.jar"}}
+	foreignJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", "/Applications/IDE.app/lib/app.jar", "Main", "-cp", dir + "/x.jar"}}
+	mixedJava := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/a.jar:/Users/jai/lib/b.jar", "Main"}}
+	cpThenJar := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/app.jar", "-jar", "/Users/jai/unrelated.jar"}}
+	twoCPs := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-cp", dir + "/app.jar", "-classpath", "/Users/jai/lib/other.jar", "Main"}}
+	cpAndLongForm := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "--class-path=" + dir + "/app.jar", "-cp", "/Users/jai/lib/other.jar", "Main"}}
+	jarThenCPArg := procEvidence{Exe: "/jdk/bin/java", Argv: []string{"java", "-jar", dir + "/_work/tools/server.jar", "-cp", "/Users/jai/x.jar"}}
+	notJava := procEvidence{Exe: "/usr/bin/rsync", Argv: []string{"rsync", "-cp", dir + "/a.jar", "/backup"}}
 
 	cases := []struct {
 		name   string
@@ -43,6 +53,17 @@ func TestClassifyProvesOwnershipBeforeAnySignal(t *testing.T) {
 		{"app LaunchServices started from the runner's build", procInfo{PID: 12, PPID: 1, PGID: 12, UID: 501, Start: after}, false, app, nil, ours},
 		{"a person or agent tailing the runner's log", procInfo{PID: 13, PPID: 900, PGID: 13, UID: 501, Start: after}, false, tail, nil, notOurs},
 		{"a detached tail started after the job ended", procInfo{PID: 22, PPID: 1, PGID: 22, UID: 501, Start: later}, false, tail, nil, notOurs},
+		{"a detached tail -f of the runner's log started during the job (review of 24f42ccc)", procInfo{PID: 23, PPID: 1, PGID: 23, UID: 501, Start: after}, false, tail, nil, notOurs},
+		{"a detached shell script in the runner's directory: its interpreter is not the runner's", procInfo{PID: 24, PPID: 1, PGID: 24, UID: 501, Start: after}, false, script, nil, notOurs},
+		{"Kotlin daemon orphaned outside the group", procInfo{PID: 25, PPID: 1, PGID: 25, UID: 501, Start: after}, false, kotlin, nil, ours},
+		{"a JVM running a jar in the runner's directory", procInfo{PID: 26, PPID: 1, PGID: 26, UID: 501, Start: after}, false, jar, nil, ours},
+		{"a JVM whose main class gets the directory as a program argument", procInfo{PID: 27, PPID: 1, PGID: 27, UID: 501, Start: after}, false, foreignJava, nil, notOurs},
+		{"a JVM with part of its class path outside the directory", procInfo{PID: 28, PPID: 1, PGID: 28, UID: 501, Start: after}, false, mixedJava, nil, notOurs},
+		{"a JVM with a class path in the directory overridden by -jar elsewhere", procInfo{PID: 30, PPID: 1, PGID: 30, UID: 501, Start: after}, false, cpThenJar, nil, notOurs},
+		{"a JVM given two class paths, one outside the directory", procInfo{PID: 31, PPID: 1, PGID: 31, UID: 501, Start: after}, false, twoCPs, nil, notOurs},
+		{"a JVM given --class-path= and -cp", procInfo{PID: 32, PPID: 1, PGID: 32, UID: 501, Start: after}, false, cpAndLongForm, nil, notOurs},
+		{"a JVM running a jar in the directory; a later -cp is the program's argument", procInfo{PID: 33, PPID: 1, PGID: 33, UID: 501, Start: after}, false, jarThenCPArg, nil, ours},
+		{"a non-JVM with a -cp argument into the directory", procInfo{PID: 29, PPID: 1, PGID: 29, UID: 501, Start: after}, false, notJava, nil, notOurs},
 		{"Gradle daemon while its client still lives", procInfo{PID: 20, PPID: 900, PGID: 20, UID: 501, Start: after}, false, gradle, nil, notOurs},
 		{"an orphan with a terminal", procInfo{PID: 14, PPID: 1, PGID: 14, UID: 501, Start: after, TTY: true}, false, gradle, nil, notOurs},
 		{"an orphan older than the runner", procInfo{PID: 15, PPID: 1, PGID: 15, UID: 501, Start: start.Add(-time.Minute)}, false, gradle, nil, notOurs},

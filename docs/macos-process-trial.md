@@ -78,9 +78,12 @@ sends TERM, then KILL 5 s later, to each process it can prove is the job's:
   runner's directory, or its parent is a proven leftover.
 - Outside the group (a setsid daemon such as Gradle's, an app LaunchServices
   started): same user, no terminal, started after the runner and before the
-  leader exited, and either an orphan of launchd whose executable or arguments
-  name the runner's directory, or a child of a proven leftover. A command a
-  person starts to inspect the directory after the job ended never qualifies.
+  leader exited, and either a child of a proven leftover, or an orphan of
+  launchd that runs the runner's own code: its executable is inside the
+  runner's directory, or it is a JVM whose one class path (or `-jar`) is
+  entirely inside it. Arguments that merely name the directory prove nothing
+  here: a detached `tail -f <dir>/runner.log` someone started during the job
+  is left alone, and so is an interpreter running a script from the directory.
 
 macOS shows another process's environment to root only, so the environment is
 not evidence. Each signal re-reads the PID's start time and is skipped unless it

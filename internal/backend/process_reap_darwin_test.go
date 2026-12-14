@@ -188,15 +188,19 @@ trap '' TERM
 echo $$ > "$RUNNER_TEMP/../../escapee"
 while :; do sleep 0.2; done
 EOF
-/usr/bin/perl -e 'use POSIX qw(setsid); setsid() or die "setsid"; exec @ARGV' /bin/sh "$RUNNER_TEMP/daemon.sh" > /dev/null 2>&1 &
+# The daemon's executable lives in the runner's directory, as a built app's or
+# a tool the job downloaded would; an interpreter outside it would prove nothing.
+cp /bin/bash "$RUNNER_TEMP/daemon"
+/usr/bin/perl -e 'use POSIX qw(setsid); setsid() or die "setsid"; exec @ARGV' "$RUNNER_TEMP/daemon" "$RUNNER_TEMP/daemon.sh" > /dev/null 2>&1 &
 while [ ! -s "$RUNNER_TEMP/../../escapee" ]; do sleep 0.05; done
 echo ready
 exit 0
 `
 
 // A daemon that left the runner's group with setsid (Gradle's daemon, Trips
-// 12 Dec) kept writing into the runner's directory. It is found by the
-// runner's environment and ended; the group check alone never saw it.
+// 12 Dec) kept writing into the runner's directory. It is found because its
+// executable is in the runner's directory, and ended; the group check alone
+// never saw it.
 func TestReapEscapeeThatLeftTheGroup(t *testing.T) {
 	b, _, slots := reapBackend(t, setsidEscapee)
 	h, err := b.Create(context.Background(), processSpec())

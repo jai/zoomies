@@ -166,16 +166,89 @@ func classify(s reapScope, p procInfo, parentOurs bool, evidence func(pid int) (
 		}
 		return notOurs, ""
 	}
-	why := pathEvidence(s.Dir, ev)
-	switch {
-	case inGroup && why != "":
-		return ours, "in the runner's group; " + why
-	case inGroup:
+	if inGroup {
+		// Only the job's own processes can be in its group, so a path into the
+		// runner's directory anywhere in the arguments is enough here.
+		if why := pathEvidence(s.Dir, ev); why != "" {
+			return ours, "in the runner's group; " + why
+		}
 		return ambiguous, "in the runner's group but names no path in the runner's directory"
-	case why != "":
+	}
+	// Outside the group anyone could have started it, such as a person running
+	// a detached tail -f of the runner's log during the job, so an argument
+	// naming the directory proves nothing. Only code that lives in the
+	// runner's directory does.
+	if why := escapeeEvidence(s.Dir, ev); why != "" {
 		return ours, "orphaned outside the runner's group; " + why
 	}
 	return notOurs, ""
+}
+
+// escapeeEvidence names why a process outside the runner's group runs the
+// runner's own code, or returns "": its executable is in the runner's
+// directory (an app built by the job), or it is a JVM whose whole class path
+// is (Gradle's or Kotlin's daemon, with GRADLE_USER_HOME in the job folder).
+func escapeeEvidence(dir string, ev procEvidence) string {
+	if inside(dir, ev.Exe) {
+		return "its executable is in the runner's directory"
+	}
+	if filepath.Base(ev.Exe) != "java" {
+		return ""
+	}
+	cp := javaClassPath(ev.Argv)
+	if len(cp) == 0 {
+		return ""
+	}
+	for _, entry := range cp {
+		if !inside(dir, entry) {
+			return ""
+		}
+	}
+	return "a JVM whose class path is in the runner's directory"
+}
+
+// javaValueFlags are java launcher options whose value is the next argument.
+var javaValueFlags = map[string]bool{
+	"-cp": true, "-classpath": true, "--class-path": true, "-jar": true, "-p": true, "--module-path": true,
+	"--add-modules": true, "--add-opens": true, "--add-exports": true, "--add-reads": true,
+}
+
+// javaClassPath returns the class path a java command line runs from, read
+// only among the launcher's own options, before the main class. A command line
+// that sets it more than once (two class paths, or a class path and -jar, where
+// java uses one and ignores the other) proves nothing, so it returns nil.
+func javaClassPath(argv []string) []string {
+	var found [][]string
+	for i := 1; i < len(argv); i++ {
+		a := argv[i]
+		if v, ok := strings.CutPrefix(a, "--class-path="); ok {
+			found = append(found, filepath.SplitList(v))
+			continue
+		}
+		if !strings.HasPrefix(a, "-") {
+			break
+		}
+		if !javaValueFlags[a] {
+			continue
+		}
+		if i+1 >= len(argv) {
+			return nil
+		}
+		switch a {
+		case "-cp", "-classpath", "--class-path":
+			found = append(found, filepath.SplitList(argv[i+1]))
+		case "-jar":
+			// Everything after the jar is the program's own arguments.
+			found = append(found, []string{argv[i+1]})
+			i = len(argv)
+			continue
+		}
+		i++
+	}
+	if len(found) != 1 {
+		return nil
+	}
+	return found[0]
 }
 
 // pathEvidence names why ev points into dir, or returns "".
